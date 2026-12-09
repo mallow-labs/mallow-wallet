@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 const String _systemProgram = '11111111111111111111111111111111';
 
 /// A parsed on-chain account update pushed by the backend over the
-/// `/v2/ws/accounts` WebSocket (or fetched once via `GET /v2/accounts/...`).
+/// `/v2/ws/accounts` WebSocket (or fetched once via `GET /v3/accounts/...`).
 ///
 /// The wire frame is the flat camelCase record the chain listener produces as
 /// its `ParsedProgramAccount`:
@@ -85,7 +85,7 @@ class AccountUpdate {
   /// (`price`, `highestBidAmount`, `reservePrice`, `minBidIncrement`) as
   /// **decimal strings** — full-precision values can exceed JS's 2^53 safe
   /// range — so a bare `as num` cast would throw on every real frame. Accept
-  /// both shapes (the `/v2/auctions/:mint` snapshot sends plain ints).
+  /// both shapes (the `/v3/auctions/:mint` snapshot sends plain ints).
   int? _int(String key) {
     final v = raw[key];
     if (v is num) return v.toInt();

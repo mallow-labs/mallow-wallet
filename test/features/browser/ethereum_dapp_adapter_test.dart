@@ -95,6 +95,9 @@ void main() {
   )
   simulate;
 
+  // What the adapter's read cache takes for the current time.
+  var clock = DateTime.utc(2026, 1, 1);
+
   EthereumDappAdapter adapter() => EthereumDappAdapter(
     walletManager: wallets,
     rpc: (method, params) async {
@@ -112,7 +115,10 @@ void main() {
         }) => simulate(to, data, value),
     tracker: tracker,
     onBroadcast: broadcasts.add,
+    now: () => clock,
   );
+
+  setUp(() => clock = DateTime.utc(2026, 1, 1));
 
   setUpAll(() {
     registerFallbackValue(Uint8List(0));
@@ -1854,6 +1860,46 @@ void main() {
         expect(broadcasts, isEmpty);
       },
     );
+
+    test('a broadcast forgets the page reads cached before it', () async {
+      final signed = hexToBytes(_viemSigned);
+      var balance = '0x10';
+      rpc['eth_getBalance'] = (_) => balance;
+      rpc['eth_sendRawTransaction'] = (_) => ethereumTransactionHash(signed);
+      final a = adapter();
+      int balanceReads() =>
+          calls.where((call) => call.$1 == 'eth_getBalance').length;
+
+      expect(await a.read('eth_getBalance', [_cow, 'latest']), '0x10');
+      expect(await a.read('eth_getBalance', [_cow, 'latest']), '0x10');
+      expect(balanceReads(), 1, reason: 'the second read is the cached one');
+
+      balance = '0x01';
+      await a.sendSigned(signed, prepared);
+
+      expect(await a.read('eth_getBalance', [_cow, 'latest']), '0x01');
+      expect(balanceReads(), 2);
+    });
+
+    test('a read in flight across a broadcast is not cached', () async {
+      final signed = hexToBytes(_viemSigned);
+      final before = Completer<Object?>();
+      var balanceReads = 0;
+      rpc['eth_getBalance'] = (_) {
+        balanceReads++;
+        return balanceReads == 1 ? before.future : '0x01';
+      };
+      rpc['eth_sendRawTransaction'] = (_) => ethereumTransactionHash(signed);
+      final a = adapter();
+
+      final stale = a.read('eth_getBalance', [_cow, 'latest']);
+      await a.sendSigned(signed, prepared);
+      before.complete('0x10');
+      expect(await stale, '0x10');
+
+      expect(await a.read('eth_getBalance', [_cow, 'latest']), '0x01');
+      expect(balanceReads, 2);
+    });
   });
 
   group('Given a broadcast that mines', () {
@@ -2165,6 +2211,152 @@ void main() {
         throwsA(isA<DappException>().having((e) => e.code, 'code', 4200)),
       );
       expect(calls, isEmpty);
+    });
+
+    // The page picks the request and so the size of the answer. These pin
+    // what the read cache refuses to hold.
+    group('cache bounds', () {
+      int reads(String method) =>
+          calls.where((call) => call.$1 == method).length;
+
+      test('an answer over 16 KiB is returned and not kept', () async {
+        final big = '0x${'ab' * (16 * 1024)}';
+        rpc['eth_call'] = (_) => big;
+        final a = adapter();
+        final params = [
+          <String, Object?>{'to': _bob, 'data': '0x'},
+          'latest',
+        ];
+
+        expect(await a.read('eth_call', params), big);
+        expect(await a.read('eth_call', params), big);
+
+        expect(reads('eth_call'), 2);
+      });
+
+      test('a small answer to the same method is kept', () async {
+        rpc['eth_call'] = (_) => '0x01';
+        final a = adapter();
+        final params = [
+          <String, Object?>{'to': _bob, 'data': '0x'},
+          'latest',
+        ];
+
+        await a.read('eth_call', params);
+        await a.read('eth_call', params);
+
+        expect(reads('eth_call'), 1);
+      });
+
+      test('a request too large to be a cache key is not kept', () async {
+        rpc['eth_call'] = (_) => '0x01';
+        final a = adapter();
+        final params = [
+          <String, Object?>{'to': _bob, 'data': '0x${'00' * (16 * 1024)}'},
+          'latest',
+        ];
+
+        await a.read('eth_call', params);
+        await a.read('eth_call', params);
+
+        expect(reads('eth_call'), 2);
+      });
+
+      test('a nested answer is measured, not only its top level', () async {
+        rpc['eth_feeHistory'] = (_) => {
+          'reward': [
+            for (var i = 0; i < 1024; i++) ['0x${'f' * 16}'],
+          ],
+        };
+        final a = adapter();
+
+        await a.read('eth_feeHistory', ['0x400', 'latest', <Object?>[]]);
+        await a.read('eth_feeHistory', ['0x400', 'latest', <Object?>[]]);
+
+        expect(reads('eth_feeHistory'), 2);
+      });
+
+      for (final (method, params) in [
+        (
+          'eth_getLogs',
+          <Object?>[
+            <String, Object?>{'fromBlock': '0x1', 'toBlock': '0x2'},
+          ],
+        ),
+        ('eth_getBlockByNumber', <Object?>['0x1', true]),
+        ('eth_getBlockByHash', <Object?>['0x${'11' * 32}', false]),
+      ]) {
+        test('$method is never kept, however small', () async {
+          rpc[method] = (_) => <Object?>[];
+          final a = adapter();
+
+          await a.read(method, params);
+          await a.read(method, params);
+
+          expect(reads(method), 2);
+        });
+      }
+
+      test('a pending eth_getTransactionByHash is not held for 30 s', () async {
+        final hash = '0x${'22' * 32}';
+        Object? answer = <String, Object?>{'hash': hash, 'blockNumber': null};
+        rpc['eth_getTransactionByHash'] = (_) => answer;
+        final a = adapter();
+        Future<Object?> read() => a.read('eth_getTransactionByHash', [hash]);
+
+        expect(((await read())! as Map)['blockNumber'], isNull);
+
+        answer = <String, Object?>{'hash': hash, 'blockNumber': '0x10'};
+        clock = clock.add(const Duration(seconds: 3));
+
+        expect(((await read())! as Map)['blockNumber'], '0x10');
+        expect(reads('eth_getTransactionByHash'), 2);
+
+        // Mined: now it may be served again.
+        clock = clock.add(const Duration(seconds: 3));
+        await read();
+        expect(reads('eth_getTransactionByHash'), 2);
+      });
+
+      test('deployed code is kept for minutes, an EIP-7702 delegation is '
+          'not', () async {
+        final a = adapter();
+        Future<Object?> read(String address) =>
+            a.read('eth_getCode', [address, 'latest']);
+
+        rpc['eth_getCode'] = (_) => '0x6080604052';
+        await read(_bob);
+        clock = clock.add(const Duration(seconds: 11));
+        await read(_bob);
+        expect(reads('eth_getCode'), 1);
+
+        var code = '0xef0100${'33' * 20}';
+        rpc['eth_getCode'] = (_) => code;
+        await read(_cow);
+        code = '0x';
+        clock = clock.add(const Duration(seconds: 11));
+        expect(await read(_cow), '0x');
+        expect(reads('eth_getCode'), 3);
+      });
+
+      test('expired entries are dropped when another is added', () async {
+        rpc['eth_getBalance'] = (_) => '0x01';
+        final a = adapter();
+        Future<Object?> read(int i) => a.read('eth_getBalance', [
+          '0x${i.toRadixString(16).padLeft(40, '0')}',
+          'latest',
+        ]);
+
+        for (var i = 0; i < 200; i++) {
+          await read(i);
+        }
+        expect(a.debugReadCacheSize, 200);
+
+        clock = clock.add(const Duration(seconds: 4));
+        await read(1000);
+
+        expect(a.debugReadCacheSize, 1);
+      });
     });
   });
 

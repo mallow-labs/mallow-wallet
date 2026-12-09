@@ -13,6 +13,7 @@ import '../../features/accounts/screens/add_account_screen.dart';
 import '../../features/accounts/screens/add_wallet_screen.dart';
 import '../../features/accounts/screens/hardware_wallet_chooser_screen.dart';
 import '../../features/accounts/screens/import_private_key_screen.dart';
+import '../../features/accounts/screens/import_profile_screen.dart';
 import '../../features/accounts/screens/import_wallets_from_phrase_screen.dart';
 import '../../features/accounts/screens/watch_address_screen.dart';
 import '../../features/activity/screens/activity_screen.dart';
@@ -88,6 +89,11 @@ abstract class AppRoutes {
   static const walletIntro = '/onboarding/wallet-intro';
   static const seedPhraseDisplay = '/onboarding/seed-phrase';
   static const importWallet = '/onboarding/import';
+
+  /// The full list of import options, opened by "More options" on the welcome
+  /// screen's "I already have a wallet" sheet. An onboarding route, so the
+  /// no-wallet guard lets it through and an onboarded user is sent home.
+  static const importOptions = '/onboarding/import-options';
   static const biometricSetup = '/onboarding/biometric';
   static const pinSetup = '/onboarding/pin';
   static const pushSetup = '/onboarding/notifications';
@@ -229,6 +235,7 @@ abstract class AppRoutes {
       '/wallets/import-from-phrase/:seedPhraseId';
   static const importPrivateKeyGlobal = '/wallets/import-private-key';
   static const watchAddressGlobal = '/wallets/watch-address';
+  static const importProfileGlobal = '/wallets/import-profile';
 
   // Hardware wallet chooser (Ledger or Keystone), the shared target of every
   // "hardware wallet" entry point
@@ -313,6 +320,8 @@ abstract class AppRoutes {
 /// `/welcome` and the entry point simply appears to do nothing.
 bool isWalletImportLocation(String location) =>
     location == AppRoutes.importPrivateKeyGlobal ||
+    location == AppRoutes.watchAddressGlobal ||
+    location == AppRoutes.importProfileGlobal ||
     location == AppRoutes.hardwareWalletImport ||
     location == AppRoutes.ledgerScan ||
     location == AppRoutes.seedVaultImport ||
@@ -412,6 +421,10 @@ GoRouter createRouter({required AuthStateNotifier authStateNotifier}) {
             isAddingAccount: isAddingAccount,
           );
         },
+      ),
+      GoRoute(
+        path: AppRoutes.importOptions,
+        builder: (context, state) => const AddAccountScreen(isOnboarding: true),
       ),
       GoRoute(
         path: AppRoutes.importWallet,
@@ -977,6 +990,10 @@ GoRouter createRouter({required AuthStateNotifier authStateNotifier}) {
       GoRoute(
         path: AppRoutes.watchAddressGlobal,
         builder: (context, state) => const WatchAddressScreen(accountId: ''),
+      ),
+      GoRoute(
+        path: AppRoutes.importProfileGlobal,
+        builder: (context, state) => const ImportProfileScreen(),
       ),
 
       // Hardware wallet chooser

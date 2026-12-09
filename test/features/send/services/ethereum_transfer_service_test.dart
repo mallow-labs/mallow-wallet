@@ -87,6 +87,8 @@ void main() {
     service = EthereumTransferService(apiV2, rpc, walletManager);
 
     when(rpc.chainId).thenReturn(1);
+    // No gas-market fetch is active, so the fee comes from getFeeData.
+    when(rpc.activeSuggestedGasFees).thenReturn(null);
     when(
       rpc.estimateGas(
         from: anyNamed('from'),
@@ -357,6 +359,105 @@ void main() {
             const EvmSimulationResult(changes: [], error: 'execution reverted'),
       );
       expect(prepareErc20, throwsA(isA<EthTransferBlockedException>()));
+    });
+  });
+
+  // The review's gas estimate reverts when the transfer would. With a
+  // gas-market fetch in flight the estimate and the market are awaited
+  // together, and the revert must still reach the caller as itself, with its
+  // reason, not wrapped in the error of the wait.
+  group('gas estimate alongside an active gas-market fetch', () {
+    setUp(() {
+      stubBackend(
+        _hex(_erc20Calldata(_recipient, amount)),
+        value: '0x0',
+        to: _token,
+      );
+      stubSimulation([erc20Out()]);
+    });
+
+    void stubEstimate(Future<BigInt> Function() answer) => when(
+      rpc.estimateGas(
+        from: anyNamed('from'),
+        to: anyNamed('to'),
+        valueWei: anyNamed('valueWei'),
+        data: anyNamed('data'),
+      ),
+    ).thenAnswer((_) => answer());
+
+    test('a revert surfaces as the original EthereumRpcException', () async {
+      when(rpc.activeSuggestedGasFees).thenAnswer(
+        (_) => Future<Map<String, dynamic>?>.delayed(
+          const Duration(milliseconds: 10),
+          () => null,
+        ),
+      );
+      stubEstimate(
+        () async => throw const EthereumRpcException('execution reverted'),
+      );
+
+      await expectLater(
+        prepareErc20(),
+        throwsA(
+          isA<EthereumRpcException>().having(
+            (e) => e.message,
+            'message',
+            'execution reverted',
+          ),
+        ),
+      );
+    });
+
+    test('a revert surfaces as itself when the market has answered', () async {
+      when(rpc.activeSuggestedGasFees).thenAnswer((_) => Future.value());
+      stubEstimate(
+        () => Future<BigInt>.delayed(
+          const Duration(milliseconds: 10),
+          () => throw const EthereumRpcException('execution reverted'),
+        ),
+      );
+
+      await expectLater(prepareErc20(), throwsA(isA<EthereumRpcException>()));
+    });
+
+    test('a market response with no fee in it is not taken for a fee of '
+        'zero: the node is asked', () async {
+      when(
+        rpc.activeSuggestedGasFees,
+      ).thenAnswer((_) async => <String, dynamic>{'unexpected': 'shape'});
+
+      final prepared = await prepareErc20();
+
+      expect(prepared.estimate.maxFeePerGas, BigInt.from(21));
+      verify(rpc.getFeeData()).called(1);
+    });
+
+    test('a usable market response prices the review without asking the '
+        'node', () async {
+      when(rpc.activeSuggestedGasFees).thenAnswer(
+        (_) async => <String, dynamic>{
+          'medium': {
+            'suggestedMaxPriorityFeePerGas': '2',
+            'suggestedMaxFeePerGas': '24',
+          },
+          'estimatedBaseFee': '11',
+        },
+      );
+
+      final prepared = await prepareErc20();
+
+      expect(prepared.estimate.maxFeePerGas, EthGasMarket.gweiToWei(24));
+      verifyNever(rpc.getFeeData());
+    });
+
+    test('an estimate that succeeds falls back to getFeeData when the market '
+        'has nothing', () async {
+      when(rpc.activeSuggestedGasFees).thenAnswer((_) => Future.value());
+
+      final prepared = await prepareErc20();
+
+      expect(prepared.estimate.maxFeePerGas, BigInt.from(21));
+      verify(rpc.getFeeData()).called(1);
     });
   });
 

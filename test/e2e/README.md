@@ -156,7 +156,7 @@ Resolution order, most specific first:
 1. fault rules (below)
 2. the active scenario's routes, in file order
 3. the `default` scenario's routes — so a scenario states only its **diffs**
-4. built-in handlers: the Solana JSON-RPC verbs, and `POST /v2/tx/*`
+4. built-in handlers: the Solana JSON-RPC verbs, and `POST /v3/tx/*`
 5. `DEFAULTS` — an empty `[]`/`{}` keyed by HTTP method
 
 Every request logs one stderr line naming the rule that answered it:
@@ -200,7 +200,7 @@ plausible cost.
 whether a blockhash expired. Set `blockhash_valid: false` for unconfirmed-path
 tests, or they eat the full 90 s `maxWait`.
 
-`POST /v2/tx/*` is answered with a generated, deserializable transaction whose
+`POST /v3/tx/*` is answered with a generated, deserializable transaction whose
 fee payer is `fee_payer` (see `txfixture.py`).
 
 ## Scenario control
@@ -252,6 +252,7 @@ POST /__test__/fault
   "rpc": "sendTransaction",    // optional; matches the JSON-RPC verb
   "status": null,              // null => DO NOT BREAK IT (see below)
   "delay_ms": 0,               // sleep before responding
+  "hold": false,               // true => answer only once faults are cleared
   "refuse": false,             // true => close the connection, no response
   "times": null,               // null = unlimited, else N matches then expire
   "body": null                 // with a status: the error body. Alone: a 200.
@@ -264,6 +265,13 @@ thing a loading-state case actually needs. It used to default to 500, so every
 "slow" fault was silently also a "broken" one, and a case written to prove the
 skeleton appears was really proving the error view appears. State a status to
 fail a request; give a `body` with no status to serve that body with a 200.
+
+**Prefer `hold` to `delay_ms` when a step the case does not time sits between
+arming the fault and looking for the loading state.** A held request stays in
+flight until `POST /__test__/faults/clear` (or a reset), then gets the answer it
+would have got. A delay's clock runs during that step; on a slow emulator a
+PIN unlock alone can outlast it, and the loading state is over before the case
+looks. The mock answers a held request after two minutes regardless.
 
 Rules are appended and matched in insertion order; only the fields you set are
 tested. A fault is an HTTP-level thing, so an `rpc` fault against a **batch**
@@ -281,7 +289,7 @@ happy-path pass, or spends a 90 s confirmation timeout.
 
 | Key | Default | Effect |
 | --- | --- | --- |
-| `fee_payer` | all-zero pubkey | Fee payer baked into generated `/v2/tx/*` transactions. **Set it to the deterministic test wallet before any signing flow** — the placeholder makes `place()` throw a loud `StateError`. |
+| `fee_payer` | all-zero pubkey | Fee payer baked into generated `/v3/tx/*` transactions. **Set it to the deterministic test wallet before any signing flow** — the placeholder makes `place()` throw a loud `StateError`. |
 | `tx_version` | `"legacy"` | `"legacy"` or `"v0"` for generated transactions. |
 | `tx_presigned` | `false` | `false` = all-zero signature slots, exercising the blockhash-rewrite branch. `true` = a dummy non-zero server signature in a non-wallet slot, exercising the sign-as-is branch the market / raffle staleness checks depend on. Both branches are covered by tests. |
 | `confirm_after_polls` | `1` | `getSignatureStatuses` polls before the tx lands. |

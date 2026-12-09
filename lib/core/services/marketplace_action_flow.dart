@@ -117,6 +117,7 @@ class MarketplaceActionFlow {
     required String errorPrefix,
     bool requireWallet = true,
     String walletErrorMessage = 'No wallet connected',
+    bool Function()? isCurrent,
   }) async {
     sink.onPreparing();
 
@@ -133,6 +134,9 @@ class MarketplaceActionFlow {
     final result = await Result.guard(
       () => tracker.buildAndTrack(() => build(wallet)),
     );
+    // Superseded while awaiting [build]: a newer prepare owns [tracker] and
+    // the flow state, so neither clear its tracker nor emit a stale result.
+    if (isCurrent != null && !isCurrent()) return;
     switch (result) {
       case ResultSuccess(:final value):
         sink.onReady(toPrep(value, wallet));

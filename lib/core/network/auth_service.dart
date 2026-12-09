@@ -1003,24 +1003,16 @@ class AuthService extends ChangeNotifier {
         resultData['user'] as Map<String, dynamic>?,
       );
 
-      // In a Profile session, mirror the user's server-side disabled chains
-      // into the local Active Networks preference so the toggles and the
-      // seed-import chain filter reflect the profile. See
-      // [_hydrateActiveNetworksForProfile].
-      await _hydrateActiveNetworksForProfile();
+      // In a Profile session, mirror the user's server-side disabled chains and
+      // NSFW visibility into device preferences in parallel with storing the
+      // session expiry.
+      await Future.wait([
+        _hydrateActiveNetworksForProfile(),
+        _hydrateShowNsfwForProfile(),
+        if (result.expiresAt != null)
+          _storage.storeSessionExpiry(result.expiresAt!),
+      ]);
       ensureCurrent();
-
-      // Likewise mirror the profile's server-side NSFW visibility into the
-      // device preference the blur overlays read.
-      await _hydrateShowNsfwForProfile();
-      ensureCurrent();
-
-      // Store session expiry
-      if (result.expiresAt != null) {
-        AppLogger.debug(_tag, 'Storing session expiry...');
-        await _storage.storeSessionExpiry(result.expiresAt!);
-        ensureCurrent();
-      }
 
       _sessionState = SessionState.authenticated;
       notifyListeners();
@@ -1100,16 +1092,18 @@ class AuthService extends ChangeNotifier {
       final scope = await GetIt.instance<SessionManager>().settingsScopeId();
       if (scope == null) return;
       final disabled = _currentUser?.disabledChains ?? const <String>[];
-      await _storage.storeNetworkEnabled(
-        Chain.tezos,
-        !disabled.contains(Chain.tezos.toDbString()),
-        scope: scope,
-      );
-      await _storage.storeNetworkEnabled(
-        Chain.ethereum,
-        !disabled.contains(Chain.ethereum.toDbString()),
-        scope: scope,
-      );
+      await Future.wait([
+        _storage.storeNetworkEnabled(
+          Chain.tezos,
+          !disabled.contains(Chain.tezos.toDbString()),
+          scope: scope,
+        ),
+        _storage.storeNetworkEnabled(
+          Chain.ethereum,
+          !disabled.contains(Chain.ethereum.toDbString()),
+          scope: scope,
+        ),
+      ]);
     } catch (e) {
       AppLogger.warn(_tag, 'active-networks hydrate failed: $e');
     }
@@ -1599,7 +1593,9 @@ class AuthService extends ChangeNotifier {
 /// configurable. The build-identifying headers and the API key are other
 /// interceptors' and are unaffected.
 @visibleForTesting
-bool isSessionlessRoute(Uri uri) => uri.pathSegments.contains('social-vault');
+bool isSessionlessRoute(Uri uri) {
+  return uri.pathSegments.contains('social-vault');
+}
 
 /// Dio interceptor that adds the login token and any wallet-sig cookies.
 ///

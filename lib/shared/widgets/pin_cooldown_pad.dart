@@ -26,27 +26,35 @@ class PinCooldownPad extends StatefulWidget {
 
 class _PinCooldownPadState extends State<PinCooldownPad> {
   Timer? _ticker;
+  final ValueNotifier<DateTime> _now = ValueNotifier<DateTime>(DateTime.now());
+  bool _wasCoolingDown = false;
 
   bool get _isCoolingDown {
     final until = widget.cooldownUntil;
-    return until != null && DateTime.now().isBefore(until);
+    return until != null && _now.value.isBefore(until);
   }
 
   @override
   void initState() {
     super.initState();
+    _wasCoolingDown = _isCoolingDown;
     _syncTicker();
   }
 
   @override
   void didUpdateWidget(PinCooldownPad oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.cooldownUntil != widget.cooldownUntil) _syncTicker();
+    if (oldWidget.cooldownUntil != widget.cooldownUntil) {
+      _now.value = DateTime.now();
+      _wasCoolingDown = _isCoolingDown;
+      _syncTicker();
+    }
   }
 
   @override
   void dispose() {
     _ticker?.cancel();
+    _now.dispose();
     super.dispose();
   }
 
@@ -55,8 +63,15 @@ class _PinCooldownPadState extends State<PinCooldownPad> {
     _ticker = null;
     if (!_isCoolingDown) return;
     _ticker = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!_isCoolingDown) timer.cancel();
-      setState(() {});
+      _now.value = DateTime.now();
+      final cooling = _isCoolingDown;
+      if (!cooling) timer.cancel();
+      // Only rebuild the whole pad wrapper when cooldown ends; intermediate
+      // seconds update only the countdown label via ValueListenableBuilder.
+      if (cooling != _wasCoolingDown) {
+        _wasCoolingDown = cooling;
+        if (mounted) setState(() {});
+      }
     });
   }
 
@@ -67,11 +82,14 @@ class _PinCooldownPadState extends State<PinCooldownPad> {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (coolingDown) ...[
-          Text(
-            pinCooldownMessage(widget.cooldownUntil!),
-            textAlign: TextAlign.center,
-            style: MallowTheme.uiLabel.copyWith(
-              color: context.mallowColors.error,
+          ValueListenableBuilder<DateTime>(
+            valueListenable: _now,
+            builder: (context, _, _) => Text(
+              pinCooldownMessage(widget.cooldownUntil!),
+              textAlign: TextAlign.center,
+              style: MallowTheme.uiLabel.copyWith(
+                color: context.mallowColors.error,
+              ),
             ),
           ),
           const SizedBox(height: MallowTheme.spacingMd),

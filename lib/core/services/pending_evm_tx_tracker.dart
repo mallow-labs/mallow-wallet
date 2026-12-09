@@ -10,6 +10,7 @@ import 'package:web3dart/web3dart.dart' show TransactionReceipt;
 
 import '../../di.dart';
 import '../../features/activity/services/activity_refresh_signal.dart';
+import '../../features/portfolio/data/ethereum_token_service.dart';
 import '../../features/portfolio/services/balance_optimistic_updater.dart';
 import '../../features/portfolio/services/portfolio_refresh_signal.dart';
 import '../../features/send/models/eth_gas.dart';
@@ -21,6 +22,7 @@ import '../network/ethereum_rpc_service.dart';
 import '../network/evm_transfer_core.dart';
 import '../observability/app_logger.dart';
 import '../session/session_manager.dart';
+import 'app_review_service.dart';
 import 'pending_evm_tx.dart';
 
 export 'pending_evm_tx.dart';
@@ -57,10 +59,17 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
   /// reads per wallet, so 8 s buys near-immediate resolution cheaply.
   static const Duration _pollInterval = Duration(seconds: 8);
 
+  /// Minimum interval between idle (no pending rows, no gaps) nonce probes on
+  /// app resume or Activity open. Prevents Face ID prompts, rapid app
+  /// switches, and repeated Activity opens from hammering the Ethereum RPC.
+  static const Duration _idleProbeCooldown = Duration(seconds: 60);
+
   Timer? _timer;
   bool _started = false;
   bool _backgrounded = false;
+  bool _wasBackgrounded = false;
   bool _passInFlight = false;
+  DateTime? _lastIdlePassAt;
 
   // Lifetime matches the singleton; closed in `dispose()`.
   // ignore: close_sinks
@@ -122,7 +131,10 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
   ) => _resolutionObservers.remove(observer);
 
   /// Run one watcher pass now — app start, resume, or activity-sheet open.
-  Future<void> refreshNow() => _runPass();
+  ///
+  /// Once the tracker has started, skips redundant idle passes (no pending rows
+  /// or active gaps) within [_idleProbeCooldown].
+  Future<void> refreshNow() => _runPass(force: !_started);
 
   /// Begin polling and observing app lifecycle. Idempotent; called implicitly
   /// by [watch].
@@ -144,18 +156,34 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _backgrounded = false;
-      // The pass re-arms the timer if it finds anything to watch.
-      unawaited(_runPass());
-    } else {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
       // Nothing to poll for in the background: a resolution the user cannot see
       // has no UI to update, and the resume pass catches up in one round-trip.
       _backgrounded = true;
+      _wasBackgrounded = true;
       _timer?.cancel();
       _timer = null;
+      return;
+    }
+    if (state == AppLifecycleState.resumed) {
+      _backgrounded = false;
+      final cameFromBackground = _wasBackgrounded;
+      _wasBackgrounded = false;
+      _syncTimer();
+      // Only probe on a real background return (ignoring transient `inactive`
+      // interruptions like Face ID prompts or share sheets), and honor the
+      // idle cooldown when nothing is pending.
+      if (cameFromBackground) {
+        unawaited(_runPass(force: _hasActiveWork));
+      }
     }
   }
+
+  bool get _hasActiveWork =>
+      _entries.isNotEmpty ||
+      _gapsSeenLastPass.values.any((gaps) => gaps.isNotEmpty) ||
+      _surfacedGaps.values.any((gaps) => gaps.isNotEmpty);
 
   void _ensureStarted() {
     if (_started) return;
@@ -322,7 +350,7 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
     // Nothing has resolved yet: the transaction this flow just watched mine is
     // still in the table, so retire it now instead of leaving it in Pending for
     // up to one poll interval. The pass's own announcement is withheld above.
-    await refreshNow();
+    await _runPass(force: true);
   }
 
   /// The claiming flow went away without reporting — the send pipeline's "Done"
@@ -367,13 +395,23 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
   // Watcher
   // ==========================================================================
 
-  Future<void> _runPass() async {
+  Future<void> _runPass({bool force = true}) async {
     // Passes are not reentrant: an 8 s tick firing while a slow pass is still
     // resolving would double-classify the same rows.
     if (_passInFlight) return;
+    if (!force && !_hasActiveWork) {
+      final last = _lastIdlePassAt;
+      if (last != null &&
+          DateTime.now().difference(last) < _idleProbeCooldown) {
+        return;
+      }
+    }
     _passInFlight = true;
     try {
       await _pass();
+      if (!_hasActiveWork) {
+        _lastIdlePassAt = DateTime.now();
+      }
     } on Object catch (e) {
       AppLogger.warn(_tag, 'watcher pass failed: $e');
     } finally {
@@ -382,7 +420,12 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
   }
 
   Future<void> _pass() async {
-    final wallets = _sessionWallets();
+    final sessionWallets = _session.sessionWalletsForChain(Chain.ethereum);
+    final rawByLower = <String, String>{};
+    for (final w in sessionWallets) {
+      rawByLower.putIfAbsent(apiOwnerAddress(w.address), () => w.address);
+    }
+    final wallets = rawByLower.keys.toList();
     if (wallets.isEmpty) {
       _gapsSeenLastPass.clear();
       _surfacedGaps.clear();
@@ -390,17 +433,25 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
       return;
     }
 
+    final allRows = await _db.getPendingEvmTransactions();
     final resolved = <PendingTxResolution>[];
-    for (final address in wallets) {
-      try {
-        await _passForWallet(address, resolved);
-      } on Object catch (e) {
-        // One wallet's RPC failure must not stop the others; the next pass
-        // retries. Never resolve on an error — an unread receipt is not proof
-        // the transaction did not mine.
-        AppLogger.warn(_tag, 'pass failed for wallet: $e');
-      }
-    }
+    await Future.wait(
+      wallets.map((address) async {
+        try {
+          await _passForWallet(
+            address,
+            rawByLower[address] ?? address,
+            allRows,
+            resolved,
+          );
+        } on Object catch (e) {
+          // One wallet's RPC failure must not stop the others; the next pass
+          // retries. Never resolve on an error — an unread receipt is not proof
+          // the transaction did not mine.
+          AppLogger.warn(_tag, 'pass failed for wallet: $e');
+        }
+      }),
+    );
 
     await _emitEntries();
 
@@ -447,13 +498,29 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
 
   Future<void> _passForWallet(
     String address,
+    String rawAddress,
+    List<PendingEvmTransaction> allRows,
     List<PendingTxResolution> resolved,
   ) async {
-    final latest = await _rpc.getLatestNonce(address);
-    final pendingCount = await _rpc.getNonce(address);
+    final mine = allRows.where((r) => r.walletAddress == address).toList();
+    final hasKnownGap =
+        (_gapsSeenLastPass[address]?.isNotEmpty ?? false) ||
+        (_surfacedGaps[address]?.isNotEmpty ?? false);
 
-    final rows = await _db.getPendingEvmTransactions();
-    final mine = rows.where((r) => r.walletAddress == address).toList();
+    // An unfunded Ethereum wallet with no local pending rows and no active gap
+    // cannot pay gas for an external transaction, so skip both nonce RPC calls.
+    if (mine.isEmpty &&
+        !hasKnownGap &&
+        await _isKnownZeroEthWallet(rawAddress)) {
+      return;
+    }
+
+    final nonces = await Future.wait<int>([
+      _rpc.getLatestNonce(address),
+      _rpc.getNonce(address),
+    ]);
+    final latest = nonces[0];
+    final pendingCount = nonces[1];
 
     // 1. Rows whose slot the chain has already consumed.
     for (final row in mine.where((r) => r.nonce < latest)) {
@@ -466,6 +533,12 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
       }
       await _db.deletePendingEvmTransaction(row.walletAddress, row.nonce);
       resolved.add(resolution);
+      // The analytics ledger records an EVM transaction at broadcast, as
+      // pending, so this receipt is the only place the app sees one succeed.
+      // Rows only: a closed gap below is another device's transaction.
+      if (kind == PendingTxResolutionKind.confirmed) {
+        notifyTransactionSucceeded();
+      }
     }
 
     // 2. Nonce gaps: slots between the confirmed count and the mempool count
@@ -500,6 +573,23 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
     // A gap only surfaces after two consecutive sightings (debounce).
     surfaced.addAll(gaps.intersection(seenLastPass));
     _gapsSeenLastPass[address] = gaps;
+  }
+
+  /// True when [EthereumTokenService] has already fetched [rawAddress] and its
+  /// cached native ETH balance is zero. Returns false when the service isn't
+  /// registered or the wallet has never been fetched yet, so funded or
+  /// uncached wallets are still checked.
+  Future<bool> _isKnownZeroEthWallet(String rawAddress) async {
+    if (!sl.isRegistered<EthereumTokenService>()) return false;
+    try {
+      final ethService = sl<EthereumTokenService>();
+      final fetchedAt = await ethService.getCacheTimestamp(rawAddress);
+      if (fetchedAt == null) return false;
+      final cached = await ethService.getCachedBalances(rawAddress);
+      return !cached.any((t) => t.isNative && t.rawBalance > 0);
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Classify a consumed slot by which of its candidate hashes got a receipt.
@@ -669,7 +759,7 @@ class PendingEvmTxTracker with WidgetsBindingObserver {
         case EvmBroadcastError.alreadyKnown:
           return PendingTxReplacementResult.broadcast;
         case EvmBroadcastError.nonceTooLow:
-          await refreshNow();
+          await _runPass(force: true);
           return PendingTxReplacementResult.alreadyResolved;
         case EvmBroadcastError.replacementUnderpriced:
         case EvmBroadcastError.other:

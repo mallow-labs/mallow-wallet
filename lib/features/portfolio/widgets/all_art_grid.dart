@@ -5,6 +5,7 @@ import '../../../shared/utils/artwork_display.dart';
 import '../../../shared/utils/user_display.dart';
 import '../../../shared/widgets/mallow_artwork_media.dart';
 import '../services/portfolio_bloc.dart';
+import 'all_art_skeleton.dart';
 import 'hidden_artwork_badge.dart';
 
 /// A 2-column grid view for the "All art" tab.
@@ -14,6 +15,7 @@ import 'hidden_artwork_badge.dart';
 class AllArtGrid extends StatelessWidget {
   const AllArtGrid({
     required this.artworks,
+    this.isLoading = false,
     this.onTap,
     this.onLongPress,
     this.heroSource,
@@ -21,6 +23,11 @@ class AllArtGrid extends StatelessWidget {
   });
 
   final List<PortfolioArtwork> artworks;
+
+  /// Whether more artworks are on their way: the first page when [artworks] is
+  /// empty, the next one otherwise. Loading tiles follow the artworks.
+  final bool isLoading;
+
   final ValueChanged<PortfolioArtwork>? onTap;
 
   /// Called with the artwork on long-press (opens the context menu).
@@ -49,6 +56,9 @@ class AllArtGrid extends StatelessWidget {
           addAutomaticKeepAlives: false,
           addRepaintBoundaries: false,
           (context, index) {
+            if (index >= artworks.length) {
+              return const ArtworkGridTileSkeleton();
+            }
             final artwork = artworks[index];
             return _AllArtGridItem(
               artwork: artwork,
@@ -60,7 +70,11 @@ class AllArtGrid extends StatelessWidget {
                   : null,
             );
           },
-          childCount: artworks.length,
+          childCount:
+              artworks.length +
+              (isLoading
+                  ? loadingGridTileCount(context, loaded: artworks.length)
+                  : 0),
         ),
       ),
     );

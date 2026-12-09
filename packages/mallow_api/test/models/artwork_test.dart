@@ -52,6 +52,95 @@ void main() {
     });
   });
 
+  // `lastSource` decides which transaction builders an artwork's listing may
+  // use. A source the app does not know falls back to `unknown`, which reads
+  // as a Mallow listing, so every external venue needs its own value.
+  group('MarketSource', () {
+    test('Collector Crypt parses as its own foreign marketplace', () {
+      final preview = NftPreview.fromJson({
+        'mintAccount': 'Mint111111111111111111111111111111111111111',
+        'name': 'Graded card',
+        'lastSource': 'collector-crypt',
+      });
+      expect(preview.lastSource, MarketSource.collectorCrypt);
+      expect(preview.lastSource.isForeignMarketplace, isTrue);
+
+      final detail = NftDetail.fromJson({
+        'mintAccount': 'Mint111111111111111111111111111111111111111',
+        'name': 'Graded card',
+        'lastSource': 'collector-crypt',
+      });
+      expect(detail.lastSource, MarketSource.collectorCrypt);
+    });
+
+    // Phygitals sells through Tensor's marketplace. Before this value existed
+    // its listings parsed as `unrecognized`, and the app said it did not
+    // support the marketplace.
+    test('Tensor parses as its own foreign marketplace', () {
+      for (final detail in [false, true]) {
+        final json = <String, dynamic>{
+          'mintAccount': 'Mint111111111111111111111111111111111111111',
+          'name': 'Graded card',
+          'lastSource': 'tensor',
+        };
+        final source = detail
+            ? NftDetail.fromJson(json).lastSource
+            : NftPreview.fromJson(json).lastSource;
+        expect(source, MarketSource.tensor);
+        expect(source.isForeignMarketplace, isTrue);
+      }
+    });
+
+    MarketSource? parsed(Object? lastSource, {bool detail = false}) {
+      final json = <String, dynamic>{
+        'mintAccount': 'Mint111111111111111111111111111111111111111',
+        'name': 'Some NFT',
+        'lastSource': ?lastSource,
+      };
+      return detail ? NftDetail.fromJson(json).lastSource : NftPreview.fromJson(json).lastSource;
+    }
+
+    // A source this build has never heard of is somebody else's marketplace.
+    // It must not fall into `unknown`, which reads as a Mallow listing and
+    // would offer Mallow's buy and listing sheets on it.
+    test('a source this build does not know is its own foreign value', () {
+      for (final detail in [false, true]) {
+        final source = parsed('some-new-venue', detail: detail);
+        expect(source, MarketSource.unrecognized);
+        expect(source.isForeignMarketplace, isTrue);
+      }
+      // Not a string at all: still a present value the build cannot read.
+      expect(parsed(7), MarketSource.unrecognized);
+    });
+
+    test('no source, a blank one and the wire value unknown read as Mallow', () {
+      expect(parsed(null), isNull);
+      expect(parsed(''), isNull);
+      expect(parsed('  '), isNull);
+      expect(parsed('unknown'), MarketSource.unknown);
+      for (final source in [null, MarketSource.unknown, MarketSource.mallow]) {
+        expect(source.isForeignMarketplace, isFalse, reason: '$source');
+      }
+    });
+
+    test('a raffle run elsewhere is still a Mallow listing', () {
+      expect(parsed('rafffle'), MarketSource.rafffle);
+      expect(MarketSource.rafffle.isForeignMarketplace, isFalse);
+    });
+
+    test('every known value survives a round trip through its wire name', () {
+      for (final source in MarketSource.values) {
+        final wire = NftPreview(
+          mintAccount: 'm',
+          name: 'n',
+          lastSource: source,
+        ).toJson()['lastSource'];
+        expect(parsed(wire), source, reason: '$source as $wire');
+        expect(marketSourceFromWire(wire), source);
+      }
+    });
+  });
+
   group('ListingFees', () {
     test('fromJson parses all fields', () {
       final fees = ListingFees.fromJson({

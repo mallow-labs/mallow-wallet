@@ -2,7 +2,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mallow_wallet/core/analytics/analytics_events.dart';
 import 'package:mallow_wallet/core/analytics/transaction_ledger.dart';
 import 'package:mallow_wallet/core/config/remote_config.dart';
+import 'package:mallow_wallet/core/services/app_review_service.dart';
+import 'package:mallow_wallet/core/services/preferences_service.dart';
+import 'package:mallow_wallet/di.dart';
 import 'package:mallow_wallet/shared/utils/chain.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../support/recording_analytics.dart';
 
@@ -122,5 +126,66 @@ void main() {
     await pumpEventQueue();
 
     expect(analytics.events, isEmpty);
+  });
+
+  group('the rating prompt', () {
+    late int successes;
+
+    setUp(() async {
+      successes = 0;
+      SharedPreferences.setMockInitialValues({});
+      sl.registerSingleton<AppReviewService>(
+        AppReviewService.forTest(
+          await PreferencesService.create(),
+          requestReview: () async => successes++,
+        ),
+      );
+    });
+
+    tearDown(sl.unregister<AppReviewService>);
+
+    void record(TxConfirmation confirmation, {String signature = 'sig'}) =>
+        recordSubmittedTransaction(
+          chain: Chain.solana,
+          flow: AppFlow.nativeSend,
+          signature: signature,
+          walletAddress: () => 'addr',
+          confirmation: confirmation,
+        );
+
+    test('a confirmed transaction is a success', () async {
+      record(TxConfirmation.confirmed);
+      await pumpEventQueue();
+
+      expect(successes, 1);
+    });
+
+    // Sent is not succeeded: a pending transaction may still fail, and one
+    // signed for a website was never the wallet's to watch.
+    test('a pending or website-broadcast transaction is not', () async {
+      record(TxConfirmation.pending);
+      record(TxConfirmation.dapp);
+      await pumpEventQueue();
+
+      expect(successes, 0);
+    });
+
+    test('an empty signature is not', () async {
+      record(TxConfirmation.confirmed, signature: '');
+      await pumpEventQueue();
+
+      expect(successes, 0);
+    });
+
+    // Analytics consent is about what leaves the device. Completing a
+    // transaction is not, so the opt-out must not also silence the prompt.
+    test('opting out of analytics does not opt out of it', () async {
+      await RecordingAnalytics.install(optOut: true);
+
+      record(TxConfirmation.confirmed);
+      await pumpEventQueue();
+
+      expect(successes, 1);
+    });
   });
 }

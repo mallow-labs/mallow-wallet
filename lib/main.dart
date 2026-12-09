@@ -6,8 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart' show GoogleFonts;
-import 'package:timezone/data/latest_all.dart' as tz_data;
-import 'package:timezone/timezone.dart' as tz;
 
 import 'app.dart';
 import 'core/analytics/analytics_events.dart';
@@ -15,11 +13,10 @@ import 'core/analytics/analytics_service.dart';
 import 'core/config/environment.dart';
 import 'core/observability/app_logger.dart';
 import 'core/services/sentry_service.dart';
-import 'core/utils/local_timezone.dart';
 import 'di.dart';
 import 'features/cast/cast_receiver_app.dart';
-import 'features/browser/services/browser_domain_policy.dart';
 import 'features/browser/services/browser_site_icons.dart';
+import 'features/signing_links/signing_links_module.dart';
 import 'features/walletconnect/walletconnect_module.dart';
 
 /// Top-level background message handler for FCM.
@@ -56,7 +53,6 @@ Future<void> main() async {
 
 Future<void> _bootstrap() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await BrowserDomainPolicy.initialize();
   // Site icons the browser drew are kept on disk, so a restored tab shows
   // its icon before the page loads again.
   BrowserSiteIcons.useCacheDirectory();
@@ -77,7 +73,7 @@ Future<void> _bootstrap() async {
   // pubspec's `fonts:` block, and Flutter collects LICENSE files from
   // *packages* only — a family shipped as an asset contributes no entry of
   // its own. Without this the license page would omit the licence of the one
-  // family the whole UI is set in. All three OFL files that ship must appear
+  // family the whole UI is set in. Every OFL file that ships must appear
   // here; `bundled_google_fonts_test.dart` fails if one does not.
   //
   // The vendored model-viewer bundle that renders 3D artworks is an asset for
@@ -86,15 +82,16 @@ Future<void> _bootstrap() async {
   // too, and several of their licences require the notice in the app.
   GoogleFonts.config.allowRuntimeFetching = false;
   LicenseRegistry.addLicense(() async* {
-    yield LicenseEntryWithLineBreaks(const [
-      'google_fonts',
-    ], await rootBundle.loadString('assets/fonts/Inter-OFL.txt'));
-    yield LicenseEntryWithLineBreaks(const [
-      'google_fonts',
-    ], await rootBundle.loadString('assets/fonts/Newsreader-OFL.txt'));
-    yield LicenseEntryWithLineBreaks(const [
-      'Geist',
-    ], await rootBundle.loadString('assets/fonts/Geist-OFL.txt'));
+    // Listed under the family's name, which the file starts with.
+    for (final file in const [
+      'assets/fonts/Inter-OFL.txt',
+      'assets/fonts/Newsreader-OFL.txt',
+      'assets/fonts/Geist-OFL.txt',
+    ]) {
+      yield LicenseEntryWithLineBreaks([
+        file.split('/').last.split('-').first,
+      ], await rootBundle.loadString(file));
+    }
     yield LicenseEntryWithLineBreaks(const [
       'model-viewer',
     ], await rootBundle.loadString('assets/model_viewer/LICENSE'));
@@ -141,7 +138,7 @@ Future<void> _bootstrap() async {
   };
 
   try {
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     SystemChrome.setSystemUIOverlayStyle(
       const SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
@@ -155,32 +152,20 @@ Future<void> _bootstrap() async {
     Config.printStatus();
     Config.validateOrThrow();
 
-    await _initLocalTimezone();
-
-    await Firebase.initializeApp();
+    await Future.wait([Firebase.initializeApp(), configureDependencies()]);
 
     // Register the background handler before runApp() to ensure it
     // is in place before any background isolate is spawned.
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
 
-    await configureDependencies();
     registerWalletConnectModule();
+    registerSigningLinksModule();
 
-    // Initialize analytics and record the cold start. Best-effort — the
-    // service self-disables on any init failure and never throws.
-    final analytics = sl<AnalyticsService>();
-    await analytics.init();
-    // Enqueued before `App Opened`, so a new device's first event is the
-    // install.
-    if (analytics.isNewInstall) {
-      unawaited(analytics.track(AnalyticsEvent.appInstalled));
-    }
-    unawaited(
-      analytics.track(
-        AnalyticsEvent.appOpened,
-        properties: {AnalyticsProp.coldStart: true},
-      ),
-    );
+    // Initialize analytics and record the cold start off the critical path.
+    // Best-effort — the service self-disables on any init failure and never
+    // throws. Enqueue `App Installed` before `App Opened` so a new device's
+    // first event is the install.
+    unawaited(_initAnalytics(sl<AnalyticsService>()));
 
     // Sentry wraps runApp so post-init exceptions inside the widget tree
     // are also captured. SentryService gracefully no-ops when DSN is empty.
@@ -198,14 +183,17 @@ Future<void> _bootstrap() async {
   }
 }
 
-Future<void> _initLocalTimezone() async {
-  tz_data.initializeTimeZones();
-  try {
-    final name = await LocalTimezone.name();
-    tz.setLocalLocation(tz.getLocation(name));
-  } catch (e) {
-    debugPrint('[main] Failed to resolve local timezone, using UTC: $e');
+Future<void> _initAnalytics(AnalyticsService analytics) async {
+  await analytics.init();
+  if (analytics.isNewInstall) {
+    unawaited(analytics.track(AnalyticsEvent.appInstalled));
   }
+  unawaited(
+    analytics.track(
+      AnalyticsEvent.appOpened,
+      properties: {AnalyticsProp.coldStart: true},
+    ),
+  );
 }
 
 /// Minimal, theme-free error screen shown when [main] fails before

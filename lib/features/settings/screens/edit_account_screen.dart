@@ -25,7 +25,6 @@ import '../../../shared/widgets/mallow_section_label.dart';
 import '../../../shared/widgets/mallow_toggle.dart';
 import '../../../shared/widgets/social_provider_icon.dart';
 import '../../../shared/widgets/tap_target_expander.dart';
-import '../../accounts/services/account_wallet_bloc.dart';
 import '../../home/widgets/drawer_signal.dart';
 import '../../portfolio/data/portfolio_repository.dart';
 import '../../portfolio/data/token_repository.dart';
@@ -395,7 +394,6 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
     // name/avatar — they read identity from SessionManager, not the DB.
     await sl<SessionManager>().refreshActiveAccount();
     if (!mounted) return;
-    sl<AccountWalletBloc>().add(const AccountWalletEvent.load());
     DrawerSignal.reloadDrawerOnReturn = true;
     if (!applied) {
       // A toggle was refused (the snack bar said so), so this is not a
@@ -614,7 +612,6 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
           await sl<WalletManager>().notifyWalletDataChanged();
         }
         if (!mounted) return;
-        sl<AccountWalletBloc>().add(const AccountWalletEvent.load());
         DrawerSignal.reloadDrawerOnReturn = true;
         context.pop();
       }

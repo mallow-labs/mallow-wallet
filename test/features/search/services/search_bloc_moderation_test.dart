@@ -350,4 +350,77 @@ void main() {
       expect(usernames(bloc), unorderedEquals(['artist', 'blocked']));
     });
   });
+
+  group('the curations drilldown', () {
+    FilterResultItem curation(String id, {String curator = _artist}) =>
+        FilterResultItem(title: id, curationId: id, creatorAddress: curator);
+
+    late Map<int, List<FilterResultItem>> curationPages;
+    late List<int> curationPagesAsked;
+
+    setUp(() {
+      curationPages = {};
+      curationPagesAsked = [];
+      when(
+        () => repo.fetchFilterResults(
+          SearchFilterType.curations,
+          page: any(named: 'page'),
+        ),
+      ).thenAnswer((invocation) async {
+        final page = invocation.namedArguments[#page] as int? ?? 0;
+        curationPagesAsked.add(page);
+        return ResultSuccess(curationPages[page] ?? const []);
+      });
+    });
+
+    Future<SearchFilterResults> openCurations(SearchBloc bloc) async {
+      bloc.add(const SearchEvent.filterSelected(SearchFilterType.curations));
+      return await bloc.stream.firstWhere((s) => s is SearchFilterResults)
+          as SearchFilterResults;
+    }
+
+    test('drops a blocked curator\'s curations and a reported one, and pages '
+        'on by the unfiltered page length', () async {
+      blocks.blocked.value = {_blocked};
+      hides.hide(api.ReportTargetType.curation, 'SLUGSLUG', alias: 'c1');
+      curationPages[0] = [
+        curation('c0', curator: _blocked),
+        curation('c1'),
+        for (var i = 2; i < kExplorePageSize; i++) curation('c$i'),
+      ];
+      curationPages[1] = [curation('last')];
+      final bloc = buildBloc();
+
+      final first = await openCurations(bloc);
+
+      expect(first.items, hasLength(kExplorePageSize - 2));
+      expect(first.items.map((c) => c.curationId), isNot(contains('c0')));
+      expect(first.items.map((c) => c.curationId), isNot(contains('c1')));
+      expect(first.hasMore, isTrue);
+
+      bloc.add(const SearchEvent.loadMoreFilterResults());
+      final second = await bloc.stream.firstWhere(
+        (s) =>
+            s is SearchFilterResults && !s.isLoadingMore && s.currentPage == 1,
+      );
+
+      expect(curationPagesAsked, [0, 1]);
+      expect((second as SearchFilterResults).items.last.curationId, 'last');
+      expect(second.hasMore, isFalse);
+    });
+
+    test('a report made while it is on screen drops that curation', () async {
+      curationPages[0] = [curation('c0'), curation('c1')];
+      final bloc = buildBloc();
+      await openCurations(bloc);
+
+      hides.hide(api.ReportTargetType.curation, 'SLUGSLUG', alias: 'c0');
+      await pumpEventQueue();
+
+      expect(
+        (bloc.state as SearchFilterResults).items.map((c) => c.curationId),
+        ['c1'],
+      );
+    });
+  });
 }

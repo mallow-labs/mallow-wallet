@@ -42,9 +42,24 @@ class NotificationsRepository {
   /// any notifications bloc.
   final ValueNotifier<bool> hasUnread = ValueNotifier(false);
 
+  /// Cached notifications for [_sessionAddress] so reopening the screen paints
+  /// immediately while fresh data is fetched in the background.
+  List<api.NotificationItem>? _cachedNotifications;
+  String? _cachedNotificationsAddress;
+
+  List<api.NotificationItem>? get cachedNotifications =>
+      _cachedNotificationsAddress == _sessionAddress
+      ? _cachedNotifications
+      : null;
+
   /// Fetch all notifications for the current user.
   Future<List<api.NotificationItem>> getNotifications() async {
+    final address = _sessionAddress;
     final response = await _api.getNotifications();
+    if (address == _sessionAddress) {
+      _cachedNotifications = response.result;
+      _cachedNotificationsAddress = address;
+    }
     return response.result;
   }
 
@@ -107,6 +122,8 @@ class NotificationsRepository {
     final address = _auth.currentAddress;
     if (address != _sessionAddress) {
       _sessionAddress = address;
+      _cachedNotifications = null;
+      _cachedNotificationsAddress = null;
       // A refresh still out belongs to the previous address (its answer is
       // dropped); one for this address must not join it.
       _refreshing = null;

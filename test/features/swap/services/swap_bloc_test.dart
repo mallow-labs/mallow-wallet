@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc_test/bloc_test.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jupiter_aggregator/jupiter_aggregator.dart';
@@ -9,6 +10,7 @@ import 'package:mallow_wallet/core/config/remote_config.dart';
 import 'package:mallow_wallet/core/crypto/wallet_manager.dart';
 import 'package:mallow_wallet/core/models/account.dart' show WalletType;
 import 'package:mallow_wallet/core/network/solana_rpc_service.dart';
+import 'package:mallow_wallet/core/result/app_failure.dart';
 import 'package:mallow_wallet/core/security/transaction_auth_gate.dart';
 import 'package:mallow_wallet/core/services/ledger_service.dart';
 import 'package:mallow_wallet/core/services/preferences_service.dart';
@@ -19,6 +21,7 @@ import 'package:mallow_wallet/core/services/transaction_pipeline.dart';
 import 'package:mallow_wallet/features/portfolio/models/token_balance.dart';
 import 'package:mallow_wallet/features/swap/data/swap_repository.dart';
 import 'package:mallow_wallet/features/swap/services/swap_bloc.dart';
+import 'package:mallow_wallet/features/swap/swap_constants.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 import 'package:solana/encoder.dart';
@@ -439,36 +442,91 @@ void main() {
         ],
       );
 
+      void stubOrderFailure() {
+        when(
+          mockRepository.getOrder(
+            inputMint: anyNamed('inputMint'),
+            outputMint: anyNamed('outputMint'),
+            amount: anyNamed('amount'),
+            taker: anyNamed('taker'),
+            slippageBps: anyNamed('slippageBps'),
+            priorityFeeLamports: anyNamed('priorityFeeLamports'),
+          ),
+        ).thenThrow(Exception('Network error'));
+      }
+
       blocTest<SwapBloc, SwapState>(
         'emits failure when the order fetch fails',
-        setUp: () {
-          when(
-            mockRepository.getOrder(
-              inputMint: anyNamed('inputMint'),
-              outputMint: anyNamed('outputMint'),
-              amount: anyNamed('amount'),
-              taker: anyNamed('taker'),
-              slippageBps: anyNamed('slippageBps'),
-              priorityFeeLamports: anyNamed('priorityFeeLamports'),
-            ),
-          ).thenThrow(Exception('Network error'));
-        },
+        setUp: stubOrderFailure,
         build: buildBloc,
         seed: () => const SwapState(
           sellToken: solToken,
           buyToken: usdcToken,
-          amount: '1.0',
+          amount: '0.5',
         ),
         act: (bloc) => bloc.add(const SwapEvent.getQuote()),
         expect: () => [
           const SwapState(
             sellToken: solToken,
             buyToken: usdcToken,
-            amount: '1.0',
+            amount: '0.5',
             flow: TxFlowPreparing<SwapQuoteData, SwapSuccessData>(),
           ),
           _isFailure(contains('Failed to get quote')),
         ],
+      );
+
+      // Jupiter refuses to quote a SOL sale that leaves too little for the
+      // fees and the accounts the swap opens, and says only "Failed to get
+      // quotes". The failure names the reserve instead.
+      blocTest<SwapBloc, SwapState>(
+        'a refused SOL sale that dips into the reserve says to keep SOL back',
+        setUp: stubOrderFailure,
+        build: buildBloc,
+        seed: () => const SwapState(
+          sellToken: solToken,
+          buyToken: usdcToken,
+          amount: '0.995',
+        ),
+        act: (bloc) => bloc.add(const SwapEvent.getQuote()),
+        skip: 1,
+        expect: () => [
+          _isFailure(
+            allOf(
+              contains('Keep at least ${SwapConstants.maxReserveLabel}'),
+              isNot(contains('Failed to get quote')),
+            ),
+          ),
+        ],
+      );
+
+      blocTest<SwapBloc, SwapState>(
+        'a refused SOL sale that leaves exactly the reserve keeps the '
+        'generic failure',
+        setUp: stubOrderFailure,
+        build: buildBloc,
+        seed: () => const SwapState(
+          sellToken: solToken,
+          buyToken: usdcToken,
+          amount: '0.99',
+        ),
+        act: (bloc) => bloc.add(const SwapEvent.getQuote()),
+        skip: 1,
+        expect: () => [_isFailure(contains('Failed to get quote'))],
+      );
+
+      blocTest<SwapBloc, SwapState>(
+        'a refused sale of a whole token balance keeps the generic failure',
+        setUp: stubOrderFailure,
+        build: buildBloc,
+        seed: () => const SwapState(
+          sellToken: usdcToken,
+          buyToken: solToken,
+          amount: '50',
+        ),
+        act: (bloc) => bloc.add(const SwapEvent.getQuote()),
+        skip: 1,
+        expect: () => [_isFailure(contains('Failed to get quote'))],
       );
 
       blocTest<SwapBloc, SwapState>(
@@ -513,6 +571,353 @@ void main() {
         build: buildBloc,
         act: (bloc) => bloc.add(const SwapEvent.settingsChanged()),
         expect: () => <SwapState>[],
+      );
+    });
+
+    group('a lost /execute answer', () {
+      DioException timeout() => DioException(
+        requestOptions: RequestOptions(path: '/execute'),
+        type: DioExceptionType.receiveTimeout,
+      );
+
+      void signAs(SignedTx Function(SignedTx unsigned) sign) {
+        when(
+          mockWalletManager.signCompiledTx(
+            unsignedTx: anyNamed('unsignedTx'),
+            additionalSigners: anyNamed('additionalSigners'),
+          ),
+        ).thenAnswer(
+          (invocation) async =>
+              sign(invocation.namedArguments[#unsignedTx] as SignedTx),
+        );
+      }
+
+      setUp(() {
+        SwapBloc.ultraResendDelay = Duration.zero;
+        signAs((tx) => tx);
+      });
+      tearDown(() {
+        SwapBloc.ultraResendDelay = const Duration(seconds: 3);
+        SwapBloc.ultraExecuteDeadline = const Duration(seconds: 150);
+        SwapBloc.ultraAttemptTimeout = ultraExecuteReceiveTimeout;
+        SwapBloc.ultraAttemptFloor = const Duration(seconds: 5);
+      });
+
+      final seed = _quoteReady(
+        sellToken: solToken,
+        buyToken: usdcToken,
+        amount: '1.0',
+        order: testOrder,
+      );
+
+      blocTest<SwapBloc, SwapState>(
+        'resends the same signed order and request id, and shows pending',
+        setUp: () {
+          var calls = 0;
+          when(
+            mockRepository.executeOrder(
+              signedTransaction: anyNamed('signedTransaction'),
+              requestId: anyNamed('requestId'),
+            ),
+          ).thenAnswer((_) async {
+            if (calls++ == 0) throw timeout();
+            return const UltraExecuteResponseDto(
+              status: 'Success',
+              signature: testSignature,
+            );
+          });
+        },
+        build: buildBloc,
+        seed: () => seed,
+        act: (bloc) => bloc.add(const SwapEvent.execute()),
+        // The resend waits out its (zero) delay on a timer.
+        wait: const Duration(milliseconds: 50),
+        expect: () => [
+          isA<SwapState>().having(
+            (s) => s.flow,
+            'flow',
+            isA<TxFlowSigning<SwapQuoteData, SwapSuccessData>>(),
+          ),
+          isA<SwapState>().having(
+            (s) => s.flow,
+            'flow',
+            const TxFlowBroadcasting<SwapQuoteData, SwapSuccessData>(),
+          ),
+          isA<SwapState>().having(
+            (s) => s.flow,
+            'flow',
+            const TxFlowBroadcasting<SwapQuoteData, SwapSuccessData>(
+              label: SwapBloc.ultraStillConfirmingLabel,
+            ),
+          ),
+          _isSuccess((s, _) => s == testSignature, 'the resent order'),
+        ],
+        verify: (_) {
+          final sent = verify(
+            mockRepository.executeOrder(
+              signedTransaction: captureAnyNamed('signedTransaction'),
+              requestId: 'req-1',
+            ),
+          ).captured;
+          expect(sent, hasLength(2));
+          expect(sent[0], sent[1], reason: 'the same signed transaction');
+          verifyNever(
+            mockRepository.getOrder(
+              inputMint: anyNamed('inputMint'),
+              outputMint: anyNamed('outputMint'),
+              amount: anyNamed('amount'),
+              taker: anyNamed('taker'),
+              slippageBps: anyNamed('slippageBps'),
+              priorityFeeLamports: anyNamed('priorityFeeLamports'),
+            ),
+          );
+        },
+      );
+
+      blocTest<SwapBloc, SwapState>(
+        'a landed signature settles it when every resend is lost',
+        setUp: () {
+          // This wallet pays the fee, so its signature is the transaction id.
+          signAs(
+            (tx) => SignedTx(
+              compiledMessage: tx.compiledMessage,
+              signatures: [
+                Signature(
+                  List<int>.filled(64, 7),
+                  publicKey: tx.compiledMessage.accountKeys.first,
+                ),
+              ],
+            ),
+          );
+          when(
+            mockRepository.executeOrder(
+              signedTransaction: anyNamed('signedTransaction'),
+              requestId: anyNamed('requestId'),
+            ),
+          ).thenThrow(timeout());
+          final rpc = MockSolanaRpcService();
+          when(
+            rpc.transactionStatus(any),
+          ).thenAnswer((_) async => const SolanaTxStatus(landed: true));
+          when(mockRepository.rpcService).thenReturn(rpc);
+        },
+        build: buildBloc,
+        seed: () => seed,
+        act: (bloc) => bloc.add(const SwapEvent.execute()),
+        expect: () => [
+          isA<SwapState>(),
+          isA<SwapState>(),
+          isA<SwapState>(),
+          _isSuccess(
+            (s, _) =>
+                s ==
+                Signature(
+                  List<int>.filled(64, 7),
+                  publicKey: _anyKey,
+                ).toBase58(),
+            'the local signature',
+          ),
+        ],
+        verify: (_) => verifyNever(
+          mockRepository.getOrder(
+            inputMint: anyNamed('inputMint'),
+            outputMint: anyNamed('outputMint'),
+            amount: anyNamed('amount'),
+            taker: anyNamed('taker'),
+            slippageBps: anyNamed('slippageBps'),
+            priorityFeeLamports: anyNamed('priorityFeeLamports'),
+          ),
+        ),
+      );
+
+      blocTest<SwapBloc, SwapState>(
+        'still unknown after the window: fails without a new order',
+        setUp: () {
+          SwapBloc.ultraExecuteDeadline = Duration.zero;
+          when(
+            mockRepository.executeOrder(
+              signedTransaction: anyNamed('signedTransaction'),
+              requestId: anyNamed('requestId'),
+            ),
+          ).thenThrow(timeout());
+        },
+        build: buildBloc,
+        seed: () => seed,
+        act: (bloc) => bloc.add(const SwapEvent.execute()),
+        expect: () => [
+          isA<SwapState>(),
+          isA<SwapState>(),
+          isA<SwapState>(),
+          isA<SwapState>().having(
+            (s) => (s.flow as TxFlowFailure<SwapQuoteData, SwapSuccessData>)
+                .failure,
+            'failure',
+            isA<AppFailure>()
+                .having((f) => f.isUnconfirmed, 'unconfirmed', isTrue)
+                .having(
+                  (f) => f.message,
+                  'message',
+                  allOf(
+                    contains('Check your activity'),
+                    isNot(contains('Swap failed')),
+                  ),
+                ),
+          ),
+        ],
+        verify: (_) => verifyNever(
+          mockRepository.getOrder(
+            inputMint: anyNamed('inputMint'),
+            outputMint: anyNamed('outputMint'),
+            amount: anyNamed('amount'),
+            taker: anyNamed('taker'),
+            slippageBps: anyNamed('slippageBps'),
+            priorityFeeLamports: anyNamed('priorityFeeLamports'),
+          ),
+        ),
+      );
+
+      blocTest<SwapBloc, SwapState>(
+        'a first attempt that never answers is given up and the order resent',
+        setUp: () {
+          SwapBloc.ultraAttemptTimeout = const Duration(milliseconds: 20);
+          SwapBloc.ultraAttemptFloor = Duration.zero;
+          var calls = 0;
+          when(
+            mockRepository.executeOrder(
+              signedTransaction: anyNamed('signedTransaction'),
+              requestId: anyNamed('requestId'),
+            ),
+          ).thenAnswer((_) {
+            // Gasless: no local signature, so only a resend can report.
+            if (calls++ == 0) {
+              return Completer<UltraExecuteResponseDto>().future;
+            }
+            return Future.value(
+              const UltraExecuteResponseDto(
+                status: 'Success',
+                signature: testSignature,
+              ),
+            );
+          });
+        },
+        build: buildBloc,
+        seed: () => seed,
+        act: (bloc) => bloc.add(const SwapEvent.execute()),
+        wait: const Duration(milliseconds: 200),
+        expect: () => [
+          isA<SwapState>(),
+          isA<SwapState>(),
+          isA<SwapState>().having(
+            (s) => s.flow,
+            'flow',
+            const TxFlowBroadcasting<SwapQuoteData, SwapSuccessData>(
+              label: SwapBloc.ultraStillConfirmingLabel,
+            ),
+          ),
+          _isSuccess((s, _) => s == testSignature, 'the resent order'),
+        ],
+        verify: (_) => verify(
+          mockRepository.executeOrder(
+            signedTransaction: anyNamed('signedTransaction'),
+            requestId: 'req-1',
+          ),
+        ).called(2),
+      );
+
+      test(
+        'one deadline bounds the whole chase, however slow each attempt',
+        () async {
+          SwapBloc.ultraExecuteDeadline = const Duration(milliseconds: 150);
+          SwapBloc.ultraAttemptTimeout = const Duration(seconds: 30);
+          SwapBloc.ultraAttemptFloor = const Duration(milliseconds: 10);
+          when(
+            mockRepository.executeOrder(
+              signedTransaction: anyNamed('signedTransaction'),
+              requestId: anyNamed('requestId'),
+            ),
+          ).thenAnswer((_) => Completer<UltraExecuteResponseDto>().future);
+          final bloc = buildBloc()..emit(seed);
+          final watch = Stopwatch()..start();
+          bloc.add(const SwapEvent.execute());
+          final end = await bloc.stream.firstWhere(
+            (s) => s.flow is TxFlowFailure<SwapQuoteData, SwapSuccessData>,
+          );
+          watch.stop();
+          expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+          final failure =
+              (end.flow as TxFlowFailure<SwapQuoteData, SwapSuccessData>)
+                  .failure;
+          expect(failure.isUnconfirmed, isTrue);
+          expect(failure.message, contains('Check your activity'));
+          expect(failure.message, isNot(contains('Swap failed')));
+          await bloc.close();
+        },
+      );
+
+      test('closing the bloc stops the chase', () async {
+        SwapBloc.ultraResendDelay = const Duration(milliseconds: 5);
+        var calls = 0;
+        when(
+          mockRepository.executeOrder(
+            signedTransaction: anyNamed('signedTransaction'),
+            requestId: anyNamed('requestId'),
+          ),
+        ).thenAnswer((_) async {
+          calls++;
+          throw timeout();
+        });
+        final bloc = buildBloc()..emit(seed);
+        bloc.add(const SwapEvent.execute());
+        await bloc.stream.firstWhere(
+          (s) =>
+              s.flow ==
+              const TxFlowBroadcasting<SwapQuoteData, SwapSuccessData>(
+                label: SwapBloc.ultraStillConfirmingLabel,
+              ),
+        );
+        await bloc.close();
+        final atClose = calls;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(calls, lessThanOrEqualTo(atClose + 1));
+      });
+
+      blocTest<SwapBloc, SwapState>(
+        'a 4xx answer is a refusal and is not resent',
+        setUp: () {
+          when(
+            mockRepository.executeOrder(
+              signedTransaction: anyNamed('signedTransaction'),
+              requestId: anyNamed('requestId'),
+            ),
+          ).thenThrow(
+            DioException(
+              requestOptions: RequestOptions(path: '/execute'),
+              response: Response(
+                requestOptions: RequestOptions(path: '/execute'),
+                statusCode: 400,
+              ),
+              type: DioExceptionType.badResponse,
+            ),
+          );
+        },
+        build: buildBloc,
+        seed: () => seed,
+        act: (bloc) => bloc.add(const SwapEvent.execute()),
+        expect: () => [
+          isA<SwapState>(),
+          isA<SwapState>(),
+          isA<SwapState>().having(
+            (s) => s.flow,
+            'flow',
+            isA<TxFlowFailure<SwapQuoteData, SwapSuccessData>>(),
+          ),
+        ],
+        verify: (_) => verify(
+          mockRepository.executeOrder(
+            signedTransaction: anyNamed('signedTransaction'),
+            requestId: anyNamed('requestId'),
+          ),
+        ).called(1),
       );
     });
 
@@ -1311,3 +1716,6 @@ String _buildParseableTxBase64(String walletAddress) {
     ),
   ).encode();
 }
+
+/// Any key: a signature's base58 text does not depend on it.
+final _anyKey = Ed25519HDPublicKey(List<int>.filled(32, 1));

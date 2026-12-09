@@ -6,7 +6,7 @@ import 'package:mockito/mockito.dart';
 
 import 'curation_repository_test.mocks.dart';
 
-@GenerateMocks([api.MallowApiClient])
+@GenerateMocks([api.MallowApiClient, api.MallowApiV2Client])
 void main() {
   late MockMallowApiClient client;
 
@@ -50,7 +50,10 @@ void main() {
       client.getCurationById('curation'),
     ).thenAnswer((_) async => const api.ApiResponse(result: detail));
 
-    final result = await CurationRepository(client).getCurationById('curation');
+    final result = await CurationRepository(
+      client,
+      MockMallowApiV2Client(),
+    ).getCurationById('curation');
     final artwork = result.artworks.single;
 
     expect(artwork.artistUsername, 'creator_handle');

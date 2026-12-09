@@ -1,8 +1,10 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../theme/mallow_theme.dart';
+import 'image_fallback_logo.dart';
 import 'mallow_network_image.dart';
-import 'mallow_svg_icon.dart';
 
 /// A cached artwork thumbnail with loading/error states.
 ///
@@ -71,22 +73,11 @@ class ArtworkThumbnail extends StatelessWidget {
   }
 
   Widget _buildError(BuildContext context, double width, double height) {
-    return Container(
+    return ImageFallbackLogo(
+      logicalSize: math.max(width, height),
       width: width,
       height: height,
-      decoration: BoxDecoration(
-        color: context.mallowColors.divider,
-        borderRadius:
-            borderRadius ?? BorderRadius.circular(MallowTheme.radiusSm),
-      ),
-      child: Center(
-        child: MallowSvgIcon(
-          'assets/icons/image_off.svg',
-          width: 24,
-          height: 24,
-          color: context.mallowColors.textTertiary,
-        ),
-      ),
+      borderRadius: borderRadius ?? BorderRadius.circular(MallowTheme.radiusSm),
     );
   }
 }

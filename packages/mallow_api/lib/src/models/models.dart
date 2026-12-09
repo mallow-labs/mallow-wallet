@@ -1,6 +1,16 @@
 // Models barrel export
 export '../generated/openapi.models.swagger.dart'
     show
+        CollectorCryptBuyQuote,
+        CollectorCryptBuyQuoteResponse,
+        CollectorCryptBuyTxRequest,
+        CollectorCryptBuyTxResponse,
+        CollectorCryptDelistTxRequest,
+        $CollectorCryptBuyQuoteExtension,
+        $CollectorCryptBuyQuoteResponseExtension,
+        $CollectorCryptBuyTxRequestExtension,
+        $CollectorCryptBuyTxResponseExtension,
+        $CollectorCryptDelistTxRequestExtension,
         MagicEdenBuyQuote,
         MagicEdenBuyQuoteResponse,
         MagicEdenBuyTxRequest,
@@ -8,7 +18,17 @@ export '../generated/openapi.models.swagger.dart'
         $MagicEdenBuyQuoteExtension,
         $MagicEdenBuyQuoteResponseExtension,
         $MagicEdenBuyTxRequestExtension,
-        $MagicEdenBuyTxResponseExtension;
+        $MagicEdenBuyTxResponseExtension,
+        TensorBuyQuote,
+        TensorBuyQuoteResponse,
+        TensorBuyTxRequest,
+        TensorBuyTxResponse,
+        TensorDelistTxRequest,
+        $TensorBuyQuoteExtension,
+        $TensorBuyQuoteResponseExtension,
+        $TensorBuyTxRequestExtension,
+        $TensorBuyTxResponseExtension,
+        $TensorDelistTxRequestExtension;
 export 'activity.dart';
 export 'api_response.dart';
 export 'api_user_ref.dart';
@@ -76,7 +96,7 @@ export '../generated/openapi.models.swagger.dart'
     show EvmHolding, EvmTokenListResponse, EvmTokenListEntry;
 
 // Generated v2 tx-builder request/response models (synced from
-// the server's API contract). Used by `MallowApiV2Client` for all `/v2/tx`
+// the server's API contract). Used by `MallowApiV2Client` for all `/v3/tx`
 // endpoints except mint/edit, whose discriminated-union bodies the generator
 // can't represent faithfully.
 export '../generated/openapi.models.swagger.dart'
@@ -142,7 +162,9 @@ export '../generated/openapi.models.swagger.dart'
         PortfolioGroupDrilldownResponse,
         PortfolioDrilldownResult,
         PortfolioReceivedRequest,
-        PortfolioReceivedResult;
+        PortfolioReceivedResult,
+        PortfolioImportRequest,
+        PortfolioImportResult;
 
 // Generated `/v2/config/mobile` models (the mobile kill-switch + force-upgrade
 // payload). Parsed once, at `RemoteConfig.fromWire`, which takes the

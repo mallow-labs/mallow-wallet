@@ -41,6 +41,14 @@ enum ActivityType {
   unstake,
   @JsonValue('stake-withdraw')
   stakeWithdraw,
+
+  /// An asset the viewer destroyed, and an artwork whose on-chain metadata they
+  /// changed. Both carry the transfer payload ([Activity.transferData]) with the
+  /// viewer as the counterparty, because there is no second party.
+  @JsonValue('burn')
+  burn,
+  @JsonValue('edit')
+  edit,
   @JsonValue('unknown')
   unknown,
 }
@@ -256,7 +264,7 @@ sealed class Activity with _$Activity {
     return null;
   }
 
-  /// Parse data as TransferActivityData (for send, receive, and mint).
+  /// Parse data as TransferActivityData (for send, receive, mint, burn and edit).
   ///
   /// `mint` is included because the Tezos feed emits mints with a transfer-
   /// shaped payload (token/counterparty/isNft) rather than the marketplace
@@ -264,7 +272,11 @@ sealed class Activity with _$Activity {
   /// [TransferActivityData.fromJson] throws there and this returns null —
   /// callers must keep checking [marketData] first.
   TransferActivityData? get transferData {
-    if (type == ActivityType.send || type == ActivityType.receive || type == ActivityType.mint) {
+    if (type == ActivityType.send ||
+        type == ActivityType.receive ||
+        type == ActivityType.mint ||
+        type == ActivityType.burn ||
+        type == ActivityType.edit) {
       try {
         return TransferActivityData.fromJson(data);
       } catch (_) {

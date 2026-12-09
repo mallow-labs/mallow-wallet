@@ -36,31 +36,88 @@ class TezosTokenService {
 
   static const _chain = Chain.tezos;
 
+  /// Cache staleness threshold matching Solana [TokenRepository.staleTtl].
+  static const staleTtl = Duration(seconds: 30);
+
+  /// In-memory last-fetch timestamps keyed by address so empty wallets
+  /// (zero rows in `cached_balances`) still honor [staleTtl]. Held only for a
+  /// fetch that found nothing: a wallet with balances takes the time from its
+  /// rows, which are deleted with the wallet, and a stamp here would outlive
+  /// them.
+  final Map<String, DateTime> _lastFetchedAt = {};
+
   /// Per-address in-flight fetches, keyed by address. Many consumers (tokens
   /// tab, drawer, header aggregate) hit the same address at once; they share one
   /// network round instead of stampeding the proxy. Tezos addresses are
   /// case-sensitive base58, so the key is the address verbatim.
   final Map<String, Future<List<TokenBalance>>> _inFlight = {};
 
+  /// The number of the fetch started last for each address.
+  final Map<String, int> _latestFetch = {};
+
+  /// Cache writes run one after another: each is a delete followed by an
+  /// upsert, and two of them interleaved would leave the rows of both.
+  Future<void> _cacheWrites = Future.value();
+
   /// Native XTZ + FA balances for [address]. Network-first with a cache
   /// fallback: on any failure the last cached rows are returned so the portfolio
   /// degrades gracefully instead of dropping the chain.
-  Future<List<TokenBalance>> getTokenBalances(String address) {
-    final existing = _inFlight[address];
-    if (existing != null) return existing;
+  Future<List<TokenBalance>> getTokenBalances(String address) =>
+      _loadTokenBalances(address, forceRefresh: false);
+
+  /// Starts a fresh balance fetch for [address] even when another request is
+  /// already in flight (used after a confirmed transaction).
+  Future<List<TokenBalance>> refreshTokenBalances(String address) =>
+      _loadTokenBalances(address, forceRefresh: true);
+
+  Future<List<TokenBalance>> _loadTokenBalances(
+    String address, {
+    required bool forceRefresh,
+  }) {
+    if (!forceRefresh) {
+      final existing = _inFlight[address];
+      if (existing != null) return existing;
+    }
 
     // NB: a block body, not an arrow. `remove` returns the very future this
     // callback is attached to, and whenComplete awaits a returned future — an
     // arrow body would make it wait on itself and deadlock. (Mirrors the guard
     // in EthereumTokenService.getTokenBalances.)
-    final future = _fetch(address).whenComplete(() {
-      _inFlight.remove(address);
-    });
+    // The fetch started last for an address is the only one that may write
+    // its cache. A forced refresh starts while an older fetch is still in
+    // flight, and the older answer can arrive after the newer one.
+    final sequence = (_latestFetch[address] ?? 0) + 1;
+    _latestFetch[address] = sequence;
+    late final Future<List<TokenBalance>> future;
+    future = _fetch(address, isLatest: () => _latestFetch[address] == sequence)
+        .whenComplete(() {
+          if (identical(_inFlight[address], future)) {
+            _inFlight.remove(address);
+          }
+        });
     _inFlight[address] = future;
     return future;
   }
 
-  Future<List<TokenBalance>> _fetch(String address) async {
+  /// Timestamp of the last cache update for [address], checking both DB rows
+  /// and in-memory timestamps (which cover empty wallets with zero DB rows).
+  Future<DateTime?> getCacheTimestamp(String address) async {
+    final dbTime = await _database.getBalancesCacheTime(address);
+    final memTime = _lastFetchedAt[address];
+    if (dbTime == null) return memTime;
+    if (memTime == null) return dbTime;
+    return memTime.isAfter(dbTime) ? memTime : dbTime;
+  }
+
+  /// Whether [address]'s cached Tezos balances are stale or absent.
+  Future<bool> isCacheStale(String address) async {
+    return CacheFreshness.isStale(await getCacheTimestamp(address), staleTtl);
+  }
+
+  Future<List<TokenBalance>> _fetch(
+    String address, {
+    required bool Function() isLatest,
+  }) async {
     try {
       final holdings = await _fetchFromApi(address);
       final tokens = holdings
@@ -71,7 +128,7 @@ class TezosTokenService {
           .map((t) => t.copyWith(isVerified: true))
           .toList();
       final sorted = _sorted(tokens);
-      await _cache(address, sorted);
+      await _cacheIfLatest(address, sorted, isLatest);
       return sorted;
     } catch (_) {
       return _readCache(address);
@@ -100,6 +157,21 @@ class TezosTokenService {
     });
   }
 
+  /// Writes [tokens] as the cached balances of [address], unless a newer
+  /// fetch for it has started: that one's answer is the one to keep, and an
+  /// older answer landing after it must not replace it or be stamped fresh.
+  Future<void> _cacheIfLatest(
+    String address,
+    List<TokenBalance> tokens,
+    bool Function() isLatest,
+  ) {
+    final write = _cacheWrites.then((_) async {
+      if (isLatest()) await _cache(address, tokens);
+    });
+    _cacheWrites = write.then((_) {}, onError: (_) {});
+    return write;
+  }
+
   Future<void> _cache(String address, List<TokenBalance> tokens) async {
     final now = CacheFreshness.nowEpochSeconds();
     final companions = tokens
@@ -123,6 +195,11 @@ class TezosTokenService {
         .toList();
     await _database.deleteBalances(address);
     await _database.upsertBalances(companions);
+    if (companions.isEmpty) {
+      _lastFetchedAt[address] = DateTime.now();
+    } else {
+      _lastFetchedAt.remove(address);
+    }
   }
 
   /// Cached Tezos balances for [address] without a network call — used for the

@@ -31,6 +31,7 @@ void main() {
     WidgetTester tester, [
     DappConnectionRequest? request,
     VoidCallback? onSwitch,
+    bool fromApp = false,
   ]) async {
     late BuildContext host;
     await tester.pumpWidget(
@@ -48,6 +49,7 @@ void main() {
       context: host,
       request: request ?? _request(),
       onSwitch: onSwitch,
+      fromApp: fromApp,
     );
     expect(route, isA<PopupRoute<bool>>());
     final result = Navigator.of(host).push(route);
@@ -90,6 +92,33 @@ void main() {
     await tester.tap(find.byKey(const Key('reject-connect')));
     await tester.pumpAndSettle();
     expect(await result, isFalse);
+  });
+
+  testWidgets('a website shows its padlock and no notice about apps', (
+    tester,
+  ) async {
+    await open(tester);
+    expect(find.byKey(const Key('connect-app-notice')), findsNothing);
+    expect(find.text('This site will be able to'), findsOneWidget);
+  });
+
+  testWidgets("a request from another app says its name is the app's own "
+      'report', (tester) async {
+    final result = await open(tester, null, null, true);
+    expect(
+      find.text(
+        'This request came by link from another app or website, which says '
+        "it is jup.ag. mallow can't verify that.",
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('This app will be able to'), findsOneWidget);
+    expect(find.text('This site will be able to'), findsNothing);
+    // The origin is still shown, as the name the app gave.
+    expect(find.text('https://jup.ag'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('approve-connect')));
+    await tester.pumpAndSettle();
+    expect(await result, true);
   });
 
   testWidgets('without a switch handler there is no Switch', (tester) async {

@@ -100,10 +100,18 @@ class _SpotlightCarouselState extends State<SpotlightCarousel> {
     });
   }
 
+  double? _lastPrecachedDpr;
+  List<SpotlightArtwork>? _lastPrecachedArtworks;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _precacheAll();
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    if (_lastPrecachedDpr != dpr ||
+        _lastPrecachedArtworks == null ||
+        !_sameImages(_lastPrecachedArtworks!, widget.artworks)) {
+      _precacheAll();
+    }
   }
 
   @override
@@ -156,6 +164,8 @@ class _SpotlightCarouselState extends State<SpotlightCarousel> {
   /// one the [PageView] tile reads back.
   void _precacheAll() {
     final dpr = MediaQuery.devicePixelRatioOf(context);
+    _lastPrecachedDpr = dpr;
+    _lastPrecachedArtworks = widget.artworks;
     final cap = (_spotlightLogicalSize * dpr).ceil().clamp(1, 4096);
     for (final artwork in widget.artworks) {
       if (artwork.imageUrl.isEmpty) continue;

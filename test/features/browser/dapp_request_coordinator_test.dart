@@ -92,7 +92,12 @@ void main() {
       onActivity: activity.add,
     );
     addTearDown(watched.dispose);
+    // An unconnected silent probe on a random website must not speculatively
+    // warm RPC connections.
     await watched.handle(message('connect', {'onlyIfTrusted': true}), frame());
+    expect(activity, isEmpty);
+    // Connecting reports activity for the namespace.
+    await watched.handle(message('connect'), frame());
     expect(activity, ['solana']);
     // A method the wallet does not serve is not a sign of use.
     await watched.handle(message('mine'), frame());

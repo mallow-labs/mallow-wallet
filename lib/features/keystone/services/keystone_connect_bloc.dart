@@ -292,12 +292,17 @@ List<KeystoneExportedWallet> _ethereumWalletsOrEmpty(
   List<int> indices,
 ) {
   try {
+    final addresses = MultiChainDerivation.ethereumAddressesFromAccountXpub(
+      xpub.keyData,
+      xpub.chainCode!,
+      indices,
+    );
     return [
-      for (final index in indices)
+      for (var i = 0; i < indices.length; i++)
         KeystoneExportedWallet(
-          index: index,
+          index: indices[i],
           chain: Chain.ethereum,
-          address: keystoneEthereumAddress(xpub, index),
+          address: addresses[i],
         ),
     ];
   } catch (_) {

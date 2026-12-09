@@ -34,6 +34,16 @@ class EthereumTokenService {
   static const _chain = Chain.ethereum;
   static const _chainParam = 'ethereum';
 
+  /// Cache staleness threshold matching Solana [TokenRepository.staleTtl].
+  static const staleTtl = Duration(seconds: 30);
+
+  /// In-memory last-fetch timestamps keyed by lowercased address so empty
+  /// wallets (zero rows in `cached_balances`) still honor [staleTtl]. Held
+  /// only for a fetch that found nothing: a wallet with balances takes the
+  /// time from its rows, which are deleted with the wallet, and a stamp here
+  /// would outlive them.
+  final Map<String, DateTime> _lastFetchedAt = {};
+
   /// Contracts always treated as verified even if the Uniswap fetch is cold —
   /// the bluest-chip ERC-20s. The Uniswap list already includes these; this is
   /// a first-launch safety net so they don't flash as "unverified". Lowercased.
@@ -54,30 +64,81 @@ class EthereumTokenService {
   /// share one network round instead of stampeding the proxy.
   final Map<String, Future<List<TokenBalance>>> _inFlight = {};
 
+  /// The number of the fetch started last for each lowercased address.
+  final Map<String, int> _latestFetch = {};
+
+  /// Cache writes run one after another: each is a delete followed by an
+  /// upsert, and two of them interleaved would leave the rows of both.
+  Future<void> _cacheWrites = Future.value();
+
   /// Native + ERC-20 balances for [address]. Network-first with a cache
   /// fallback: on any failure the last cached rows are returned so the
   /// portfolio degrades gracefully instead of dropping the chain.
-  Future<List<TokenBalance>> getTokenBalances(String address) {
+  Future<List<TokenBalance>> getTokenBalances(String address) =>
+      _loadTokenBalances(address, forceRefresh: false);
+
+  /// Starts a fresh balance fetch for [address] even when another request is
+  /// already in flight (used after a confirmed transaction so a
+  /// pre-confirmation fetch cannot overwrite the post-confirmation state).
+  Future<List<TokenBalance>> refreshTokenBalances(String address) =>
+      _loadTokenBalances(address, forceRefresh: true);
+
+  Future<List<TokenBalance>> _loadTokenBalances(
+    String address, {
+    required bool forceRefresh,
+  }) {
     final key = address.toLowerCase();
-    final existing = _inFlight[key];
-    if (existing != null) return existing;
+    if (!forceRefresh) {
+      final existing = _inFlight[key];
+      if (existing != null) return existing;
+    }
 
     // NB: a block body, not `() => _inFlight.remove(key)`. `remove` returns the
     // very future this callback is attached to, and whenComplete awaits a
     // returned future — an arrow body would make it wait on itself and
     // deadlock, so getTokenBalances would never complete. (Mirrors the same
     // guard in TokenRepository.getTokenBalances.)
-    final future = _fetch(address).whenComplete(() {
-      _inFlight.remove(key);
-    });
+    // The fetch started last for an address is the only one that may write
+    // its cache. A forced refresh starts while an older fetch is still in
+    // flight, and the older answer can arrive after the newer one.
+    final sequence = (_latestFetch[key] ?? 0) + 1;
+    _latestFetch[key] = sequence;
+    late final Future<List<TokenBalance>> future;
+    future = _fetch(address, isLatest: () => _latestFetch[key] == sequence)
+        .whenComplete(() {
+          if (identical(_inFlight[key], future)) {
+            _inFlight.remove(key);
+          }
+        });
     _inFlight[key] = future;
     return future;
   }
 
-  Future<List<TokenBalance>> _fetch(String address) async {
-    final verified = await _uniswapList.verifiedContracts();
+  /// Timestamp of the last cache update for [address], checking both DB rows
+  /// and in-memory timestamps (which cover empty wallets with zero DB rows).
+  Future<DateTime?> getCacheTimestamp(String address) async {
+    final dbTime = await _database.getBalancesCacheTime(address);
+    final memTime = _lastFetchedAt[address.toLowerCase()];
+    if (dbTime == null) return memTime;
+    if (memTime == null) return dbTime;
+    return memTime.isAfter(dbTime) ? memTime : dbTime;
+  }
+
+  /// Whether [address]'s cached Ethereum balances are stale or absent.
+  Future<bool> isCacheStale(String address) async {
+    return CacheFreshness.isStale(await getCacheTimestamp(address), staleTtl);
+  }
+
+  Future<List<TokenBalance>> _fetch(
+    String address, {
+    required bool Function() isLatest,
+  }) async {
+    // Run the Uniswap verified-list check and the live balances request in
+    // parallel so a stale 24h list doesn't stall `/v2/evm/balances`.
+    final verifiedFuture = _uniswapList.verifiedContracts();
     try {
       final holdings = await _fetchFromApi(address);
+      final verified = await verifiedFuture;
       final tokens = holdings
           .map((h) => TokenBalance.fromEvmHolding(h))
           .where((t) => t.rawBalance > 0)
@@ -85,9 +146,10 @@ class EthereumTokenService {
           .where(_keepToken)
           .toList();
       final sorted = _sorted(tokens);
-      await _cache(address, sorted);
+      await _cacheIfLatest(address, sorted, isLatest);
       return sorted;
     } catch (_) {
+      final verified = await verifiedFuture;
       return _readCache(address, verified);
     }
   }
@@ -129,6 +191,21 @@ class EthereumTokenService {
     });
   }
 
+  /// Writes [tokens] as the cached balances of [address], unless a newer
+  /// fetch for it has started: that one's answer is the one to keep, and an
+  /// older answer landing after it must not replace it or be stamped fresh.
+  Future<void> _cacheIfLatest(
+    String address,
+    List<TokenBalance> tokens,
+    bool Function() isLatest,
+  ) {
+    final write = _cacheWrites.then((_) async {
+      if (isLatest()) await _cache(address, tokens);
+    });
+    _cacheWrites = write.then((_) {}, onError: (_) {});
+    return write;
+  }
+
   Future<void> _cache(String address, List<TokenBalance> tokens) async {
     final now = CacheFreshness.nowEpochSeconds();
     final companions = tokens
@@ -152,12 +229,17 @@ class EthereumTokenService {
         .toList();
     await _database.deleteBalances(address);
     await _database.upsertBalances(companions);
+    if (companions.isEmpty) {
+      _lastFetchedAt[address.toLowerCase()] = DateTime.now();
+    } else {
+      _lastFetchedAt.remove(address.toLowerCase());
+    }
   }
 
   /// Cached ETH balances for [address] without a network call — used for the
   /// instant cache-first portfolio paint while the live fetch is in flight.
   Future<List<TokenBalance>> getCachedBalances(String address) async {
-    final verified = await _uniswapList.verifiedContracts();
+    final verified = await _uniswapList.cachedVerifiedContracts();
     return _readCache(address, verified);
   }
 

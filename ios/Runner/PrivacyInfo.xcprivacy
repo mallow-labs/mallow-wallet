@@ -114,7 +114,7 @@
 		</dict>
 
 		<!-- First-party product analytics: client → POST /v1/analytics → backend →
-		     Mixpanel. No Mixpanel SDK on device. User-disableable in
+		     mallow's own analytics store. No analytics SDK on device. User-disableable in
 		     Settings → Security & Privacy → Share usage analytics. Linked: the
 		     `Transaction Submitted` event names the signing wallet address, and
 		     every transaction event carries a signature that resolves to it. -->

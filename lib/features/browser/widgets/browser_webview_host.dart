@@ -1086,7 +1086,13 @@ class _BrowserWebViewHostState extends State<BrowserWebViewHost> {
     WebUri? url,
   ) async {
     final generation = _generation;
-    if (_ready || _failedGeneration == generation) return;
+    // Generation 0 has no document of its own. A load stopped before it
+    // committed still reports a finish (Android sends onPageFinished for it),
+    // and what is on screen then is the WebView's initial empty document: it
+    // already answers to the URL that was loading, but it ran none of the
+    // user scripts. Taking it as committed published it as the site, handed
+    // it the empty token, and turned away the real commit that followed.
+    if (_ready || generation == 0 || _failedGeneration == generation) return;
     final actual = await controller.getUrl();
     final uri = Uri.tryParse(actual?.toString() ?? '');
     final committed = Uri.tryParse(url?.toString() ?? '');

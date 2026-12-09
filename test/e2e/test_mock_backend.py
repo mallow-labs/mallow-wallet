@@ -255,6 +255,46 @@ class MockBackendTest(unittest.TestCase):
             {"result": {"updateRequired": False, "disabledFlows": []}}, body
         )
 
+    def _get_in_background(self, path):
+        """Starts a GET on its own thread; returns (thread, result dict)."""
+        result = {}
+
+        def run():
+            result["response"] = self.get(path)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread, result
+
+    def test_hold_parks_a_request_until_faults_are_cleared(self):
+        # A loading-state case whose slow step it does not control needs the
+        # request to stay in flight until IT says so, not for a fixed time.
+        self.post("/__test__/fault", {"path": "/v2/config/mobile", "hold": True})
+        thread, result = self._get_in_background("/v2/config/mobile")
+        thread.join(0.5)
+        self.assertTrue(thread.is_alive(), "a held request must not answer")
+
+        self.post("/__test__/faults/clear", {})
+        thread.join(10)
+        self.assertFalse(thread.is_alive(), "clearing faults releases the hold")
+        # Slow, not broken: the release serves the normal answer.
+        self.assertEqual(
+            (200, {"result": {"updateRequired": False, "disabledFlows": []}}),
+            result["response"],
+        )
+        # And the next request is not held.
+        self.assertEqual(200, self.get("/v2/config/mobile")[0])
+
+    def test_reset_releases_a_held_request(self):
+        self.post("/__test__/fault", {"path": "/v2/config/mobile", "hold": True})
+        thread, result = self._get_in_background("/v2/config/mobile")
+        thread.join(0.5)
+        self.assertTrue(thread.is_alive())
+        self.post("/__test__/reset", {})
+        thread.join(10)
+        self.assertFalse(thread.is_alive(), "reset releases the hold")
+        self.assertEqual(200, result["response"][0])
+
     def test_fault_with_a_body_but_no_status_serves_that_body_with_200(self):
         self.post("/__test__/fault", {"path": "/v2/config/mobile", "body": {"a": 1}})
         self.assertEqual((200, {"a": 1}), self.get("/v2/config/mobile"))
@@ -447,12 +487,12 @@ class MockBackendTest(unittest.TestCase):
         status = self.rpc("getSignatureStatuses", [[signature]])["result"]["value"][0]
         self.assertEqual({"InstructionError": [1, "Custom"]}, status["err"])
 
-    # --- /v2/tx/* builder -------------------------------------------------
+    # --- /v3/tx/* builder -------------------------------------------------
 
-    def test_v2_tx_routes_are_generated_for_the_configured_fee_payer(self):
+    def test_v3_tx_routes_are_generated_for_the_configured_fee_payer(self):
         payer = txfixture.b58encode(bytes([9]) * 32)
         self.post("/__test__/state", {"fee_payer": payer, "tx_presigned": True})
-        status, body = self.post("/v2/tx/assets/burn", {"asset": "x"})
+        status, body = self.post("/v3/tx/assets/burn", {"asset": "x"})
         self.assertEqual(200, status)
         raw = base64.b64decode(body["result"]["tx"])
         # 2 signature slots, and slot 1 carries the dummy server signature.

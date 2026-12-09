@@ -130,6 +130,7 @@ class _BrowserScreenState extends State<BrowserScreen>
   );
   String? _sessionIdentity;
   bool _profileFallbackAttempted = false;
+  bool _profileRestoreAttempted = false;
   String? _visibleTab;
   Uri? _committed;
   int _generation = 0;
@@ -141,7 +142,7 @@ class _BrowserScreenState extends State<BrowserScreen>
   String? _unlockedHost;
   int _walletRevision = 0;
   int _revocationRevision = browserPermissions.revocationRevision;
-  int _progress = 0;
+  final ValueNotifier<int> _progress = ValueNotifier<int>(0);
   bool _canBack = false, _canForward = false;
   final _visibility = BrowserVisibility();
   PageRoute<dynamic>? _pageRoute;
@@ -465,6 +466,7 @@ class _BrowserScreenState extends State<BrowserScreen>
   /// survive the switch's late notifications.
   Future<void> _walletChanged() async {
     final revision = ++_walletRevision;
+    final unrestored = _profileUnrestored;
     final identity =
         '${_walletSession.mode.name}:${_walletSession.isProfileMode ? _walletSession.activeProfile?.userId : _walletSession.activeAccount?.id}';
     if (identity != _sessionIdentity) {
@@ -474,7 +476,11 @@ class _BrowserScreenState extends State<BrowserScreen>
       _tezosWallet = null;
       // A switch to another Account or Profile closes the tabs, unless the
       // user made it from the browser's own picker to use with the open site.
-      if (_sessionIdentity != null && !_keepTabsOnIdentitySwitch) {
+      // A Profile session whose group was only rebuilt now is the same
+      // session, not a switch.
+      if (_sessionIdentity != null &&
+          _sessionIdentity != _unrestoredProfileIdentity &&
+          !_keepTabsOnIdentitySwitch) {
         _session.clear(keepBookmarks: true);
       }
       if (!_keepTabsOnIdentitySwitch) {
@@ -484,10 +490,22 @@ class _BrowserScreenState extends State<BrowserScreen>
       _profileFallbackAttempted = false;
     }
     _sessionIdentity = identity;
-    final available = _solanaWallets();
+    if (unrestored && !_profileRestoreAttempted) {
+      // The startup rebuild is the only other attempt, and a failed one
+      // leaves the session without its wallets. Success notifies, and the
+      // listener takes the profile's wallets from there.
+      _profileRestoreAttempted = true;
+      unawaited(_walletSession.restoreActiveProfile().catchError((_) {}));
+    }
     final active = await sl<WalletRepository>().getActiveWallet();
     if (!mounted || identity != _sessionIdentity || revision != _walletRevision)
       return;
+    // Until the Profile's group is rebuilt the session lists no wallets. The
+    // active signer is the one wallet known to be in it, so the browser uses
+    // that rather than having no wallet to connect.
+    final available = unrestored
+        ? [if (active != null && active.chainEnum == Chain.solana) active]
+        : _solanaWallets();
     WalletInfo? selected = available
         .where((w) => w.id == active?.id)
         .firstOrNull;
@@ -560,6 +578,13 @@ class _BrowserScreenState extends State<BrowserScreen>
   List<WalletInfo> _solanaWallets() => _walletSession.sessionWallets
       .where((w) => w.chainEnum == Chain.solana)
       .toList();
+
+  /// A Profile session whose group has not been rebuilt yet: at cold start
+  /// before the profile lookup returns, or for good when it failed.
+  bool get _profileUnrestored =>
+      _walletSession.isProfileMode && _walletSession.activeProfile == null;
+
+  static final _unrestoredProfileIdentity = '${LoginMode.profile.name}:null';
 
   /// Silently hands each provider back any account their site was
   /// already granted; nothing prompts.
@@ -717,7 +742,9 @@ class _BrowserScreenState extends State<BrowserScreen>
     _entrance.dispose();
     _barCollapse.dispose();
     _overlay.dispose();
+    _progress.dispose();
     WidgetsBinding.instance.removeObserver(this);
+    DappRpcWarmer.instance.clearActivity();
     super.dispose();
   }
 
@@ -844,6 +871,9 @@ class _BrowserScreenState extends State<BrowserScreen>
           if (!current() || chain == null) return;
           await _walletChanged();
           if (!current()) return;
+          // Without the Profile's wallets the pick below would fall through
+          // to the active Account and switch the session out of the Profile.
+          if (_profileUnrestored) return;
           final identity = _sessionIdentity;
           final accounts = await sl<WalletRepository>().getAccountViews();
           if (!current() || identity != _sessionIdentity) return;
@@ -1362,7 +1392,7 @@ class _BrowserScreenState extends State<BrowserScreen>
     final tab = _session.activeTab;
     return tab != null &&
         (tab.url != null || _session.pendingUrl(tab.id) != null) &&
-        _progress < 100;
+        _progress.value < 100;
   }
 
   Future<void> _openMenu() async {
@@ -1820,7 +1850,9 @@ class _BrowserScreenState extends State<BrowserScreen>
                               if (mounted) setState(_collapse.reset);
                             }
                             _generation = generation;
-                            _progress = 0;
+                            final wasLoading = _progress.value < 100;
+                            _progress.value = 0;
+                            if (!wasLoading && mounted) setState(() {});
                           },
                           onNavigation: (generation, uri) {
                             if (generation != _generation) return;
@@ -1875,7 +1907,15 @@ class _BrowserScreenState extends State<BrowserScreen>
                             return result;
                           },
                           onProgress: (progress) {
-                            if (mounted) setState(() => _progress = progress);
+                            final wasLoading = _progress.value < 100;
+                            final isNowLoading = progress < 100;
+                            _progress.value = progress;
+                            // Only rebuild the whole browser chrome when the
+                            // loading/idle boolean flips; intermediate ticks
+                            // update BrowserProgressHairline via ValueNotifier.
+                            if (wasLoading != isNowLoading && mounted) {
+                              setState(() {});
+                            }
                             if (progress == 100) _history();
                           },
                           onTitle: (title) =>
@@ -2012,8 +2052,11 @@ class _BrowserScreenState extends State<BrowserScreen>
                         left: 0,
                         right: 0,
                         bottom: 0,
-                        child: BrowserProgressHairline(
-                          progress: page ? _progress : 0,
+                        child: ValueListenableBuilder<int>(
+                          valueListenable: _progress,
+                          builder: (_, progress, _) => BrowserProgressHairline(
+                            progress: page ? progress : 0,
+                          ),
                         ),
                       ),
                     ],

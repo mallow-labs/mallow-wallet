@@ -8,12 +8,12 @@ external service and what breaks without it — see [backend.md](backend.md).
 There are two API services, and picking the wrong one is a common first
 mistake. They have separate base URLs and separate clients:
 
-| | Older service | `/v2` service |
+| | Older service | Rust service |
 |---|---|---|
 | Client | `packages/mallow_api/lib/src/client.dart` | `packages/mallow_api/lib/src/client_v2.dart` |
-| Base URL | `Config.apiBaseUrl` | `Config.apiV2BaseUrl` |
-| Path prefixes | `/v0`, `/v1`, and a few unversioned routes | `/v2` |
-| Covers | The older read and write surface, plus **all of session auth** | Transaction builders (`/tx/*`) and on-chain reads |
+| Base URL | `Config.apiBaseUrl` | `Config.apiVersionedRootUrl` (no version segment) |
+| Path prefixes | `/v0`, `/v1`, and a few unversioned routes | `/v3` and `/v2` |
+| Covers | The older read and write surface, plus **all of session auth** | `/v3`: transaction builders (`/v3/tx/*`), on-chain reads, quotes, the offers inbox. `/v2`: the app's own routes (portfolio, activity, session, social vault, remote config, …) |
 
 **The older service carries more than `/v1`**, and the part that surprises
 people is that `/v0` is where most of the session lives. The session itself
@@ -27,15 +27,39 @@ carry no version segment at all. All of them resolve against
 `/v1` surface" and nothing else cannot log a user in. The vendored spec is the
 authority on which prefix each operation has — it declares every one of them.
 
-**`Config.apiV2BaseUrl` already includes the `/v2` path segment**, so method
-paths in `client_v2.dart` omit it — `/tx/assets/burn` resolves to
-`<host>/v2/tx/assets/burn` on the wire. Getting this wrong produces a `/v2/v2/`
-path and a 404.
+**A session imports the art of one wallet only.** `POST /v2/session` queues the
+backend's import of the address it starts for, which is the signing wallet,
+usually the active Solana one. The other wallets on the device, including the
+Ethereum and Tezos wallets beside it, would never be imported, and art that
+reached them from outside the app would never show in My Art.
+`DeviceWalletImportReporter` closes that gap: after the session starts, and
+again when the session or the set of wallets changes, it sends
+`POST /v2/portfolio/import` with the device's addresses on every chain, at most
+20, the most recently used first (`Wallets.lastUsedAt`). An Ethereum wallet that
+never signed in itself is imported only when the request's own login is signed,
+so the same addresses are sent once more when that signature arrives. The request carries
+the addresses together, so the backend sees that they are on one device. The
+push-token sync already tells it as much for the wallets that can sign.
+
+**`/v3` is the public API.** Every public operation the Rust service had on
+`/v2` has a copy on `/v3` with the same request and response, and the `/v2`
+copies are deprecated. The app calls the `/v3` copy of each. The routes only
+this app and the webapp use (portfolio, activity, transfers, session, social
+vault, moderation, remote config, the realtime sockets, …) have no `/v3` copy
+and stay on `/v2`. The vendored spec says which prefix each operation has.
+
+**`client_v2.dart` is registered at the root above the version segment**
+(`Config.apiVersionedRootUrl`, which is `Config.apiV2BaseUrl` without its
+trailing `/v2`), so each of its paths carries its own prefix:
+`/v3/tx/assets/burn`, `/v2/portfolio/artworks`. The hand-built requests that
+interpolate `Config.apiV2BaseUrl` — which does include `/v2` — append only the
+rest of the path. Mixing the two produces a `/v2/v2/` path and a 404.
 
 Both base URLs are configurable. `API_V2_BASE_URL` falls back to a value
 derived from `API_BASE_URL`: an `http://` base (local development) has its port
-swapped, because the v2 service runs as a separate process; an `https://` base
-reuses the same host. Set both explicitly if your deployment differs.
+swapped, because the Rust service runs as a separate process; an `https://` base
+reuses the same host. Set both explicitly if your deployment differs. An
+explicit `API_V2_BASE_URL` must end in `/v2`: `/v3` is resolved as its sibling.
 
 ## Response envelope
 

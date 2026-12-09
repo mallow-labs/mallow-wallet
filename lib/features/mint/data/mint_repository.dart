@@ -85,7 +85,7 @@ class MintRepository {
   Future<Ed25519HDKeyPair> generateMintKeypair() => Ed25519HDKeyPair.random();
 
   /// Build the mint transaction via the Rust v2 endpoint
-  /// (`POST /v2/tx/nft/mint`). Handles 1/1 (`core_asset`), editions
+  /// (`POST /v3/tx/nft/mint`). Handles 1/1 (`core_asset`), editions
   /// (`core_master_edition_collection`), and parent collections
   /// (`core_collection`) through the request's `kind` discriminator —
   /// matches the webapp's `buildMintShadowBody` / `buildMintCollectionShadowBody`.
@@ -111,7 +111,7 @@ class MintRepository {
   }
 
   /// Build an edit-NFT transaction via the Rust v2 endpoint
-  /// (`POST /v2/tx/nft/edit`). Used for 1/1s and Core master editions.
+  /// (`POST /v3/tx/nft/edit`). Used for 1/1s and Core master editions.
   /// The chain-side metadata payload is much smaller in v2 — extended
   /// fields (description, attributes, image, …) live only in the IPFS
   /// JSON pointed to by the request's `uri`.
@@ -129,7 +129,7 @@ class MintRepository {
   /// Hit `/v1/edit/finalize?type=<type>` after the edit transaction
   /// lands. `type` is `'editNft'` for asset edits and `'editCollection'`
   /// for collection edits (queues the UpdateCollectionMetadata job
-  /// instead of UpdateNftMetadata). The v2 builder (`POST /v2/tx/nft/edit`)
+  /// instead of UpdateNftMetadata). The v2 builder (`POST /v3/tx/nft/edit`)
   /// writes the upload record; finalization stays on v1, matching the webapp.
   Future<void> finalizeEdit({
     required String mintAccount,

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mallow_api/mallow_api.dart' as api;
@@ -191,5 +192,75 @@ void main() {
     expect(calls, [
       {'requireProof': true, 'extras': <String, dynamic>{}},
     ]);
+  });
+
+  // WHY: the backend hides received-transfer rows from the list, the unread
+  // count and the acknowledge unless the request asks for them, because a
+  // client that cannot draw the rows would still count them. This build draws
+  // them, so all three requests must ask, every time. Asserted on the wire: a
+  // flag the repository passed but the client dropped would read the same here
+  // as one never sent.
+  group('received transfers are asked for on every feed request', () {
+    late List<RequestOptions> requests;
+    late NotificationsRepository wired;
+
+    setUp(() {
+      requests = [];
+      final dio = Dio();
+      addTearDown(dio.close);
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            requests.add(request);
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                statusCode: 200,
+                data: {
+                  'result': request.uri.path.endsWith('/unread-count')
+                      ? {'unreadCount': 0, 'hasUnreadMessages': false}
+                      : <dynamic>[],
+                },
+              ),
+            );
+          },
+        ),
+      );
+      wired = NotificationsRepository(
+        api.MallowApiClient(dio, baseUrl: 'https://api.test'),
+        auth,
+      );
+    });
+
+    test('the list', () async {
+      await wired.getNotifications();
+
+      final request = requests.single;
+      expect(request.method, 'GET');
+      expect(request.uri.path, '/v1/notifications');
+      expect(request.uri.queryParameters, {'includeTransfers': 'true'});
+    });
+
+    test('the unread count, beside requireProof', () async {
+      await wired.refreshUnreadCount();
+
+      final request = requests.single;
+      expect(request.method, 'GET');
+      expect(request.uri.path, '/v1/notifications/unread-count');
+      expect(request.uri.queryParameters, {
+        'requireProof': 'true',
+        'includeTransfers': 'true',
+      });
+      expect(request.extra[kSkipSignatureRetryExtra], isTrue);
+    });
+
+    test('the acknowledge, in its body', () async {
+      await wired.acknowledgeAll();
+
+      final request = requests.single;
+      expect(request.method, 'POST');
+      expect(request.uri.path, '/v1/notifications/acknowledge');
+      expect(request.data, {'includeTransfers': true});
+    });
   });
 }

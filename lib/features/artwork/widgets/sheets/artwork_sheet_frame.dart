@@ -308,12 +308,14 @@ class _FuseSparkState extends State<_FuseSpark>
     // Zero-size anchor (CustomPaint's default) at the tip; the painter draws
     // outside these bounds and the parent Stack (Clip.none) lets the embers
     // overflow.
-    return CustomPaint(
-      painter: _FuseSparkPainter(
-        progress: _controller,
-        sparks: _sparks,
-        color: widget.color,
-        rng: _rng,
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: _FuseSparkPainter(
+          progress: _controller,
+          sparks: _sparks,
+          color: widget.color,
+          rng: _rng,
+        ),
       ),
     );
   }

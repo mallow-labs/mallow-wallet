@@ -19,7 +19,6 @@ import '../../../shared/widgets/app_snack_bar.dart';
 import '../../../shared/widgets/artwork_thumbnail.dart';
 import '../../../shared/widgets/confirm_sheet.dart';
 import '../../../shared/widgets/filled_heart_svg.dart';
-import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/mallow_refresh_indicator.dart';
 import '../../../shared/widgets/mallow_sheet.dart';
 import '../../../shared/widgets/sheet_drag_handle.dart';
@@ -120,11 +119,21 @@ class _CurationScreenState extends State<CurationScreen> {
   /// backend's slug backfill ran.
   String? _shareSlug;
 
-  /// Whether the viewer likes this curation. Seeded from the device-local
-  /// liked set and persisted back on toggle — see [_toggleCurationLike].
+  /// Whether the viewer's account likes this curation. Seeded from the likes an
+  /// older build kept on this device, then read from the server ([_loadLikes]).
   late bool _isCurationLiked = sl<PreferencesService>().isCurationLiked(
     widget.group.id,
   );
+
+  /// Accounts that like this curation. Zero until [_loadLikes] lands.
+  int _likeCount = 0;
+
+  /// A tap on the like row that the server has not answered yet.
+  bool _likeInFlight = false;
+
+  /// Bumped when a tap is sent and again when it is answered, so a read that
+  /// started before the answer is dropped.
+  int _likeEpoch = 0;
 
   /// First four artwork images in original curation order, pinned when the
   /// artworks load so re-sorting doesn't reshuffle the header mosaic.
@@ -138,7 +147,9 @@ class _CurationScreenState extends State<CurationScreen> {
   late final _curatorTapRecognizer = TapGestureRecognizer()
     ..onTap = _openCuratorProfile;
   final GlobalKey _pinHeaderBoxKey = GlobalKey();
-  double _topContentOpacity = 1;
+  final ValueNotifier<double> _topContentOpacity = ValueNotifier<double>(1);
+  late final Animation<double> _topContentOpacityAnimation =
+      Animation.fromValueListenable(_topContentOpacity);
 
   /// Fires when an artwork in this curation is edited — refetches the list so
   /// its thumbnail/name update. See [initState].
@@ -190,6 +201,9 @@ class _CurationScreenState extends State<CurationScreen> {
       _fetchArtworks();
     }
 
+    // Ephemeral curations and exhibitions are not curation rows: no likes.
+    if (!widget.isEphemeral) unawaited(_loadLikes());
+
     // Record into "Recently viewed" only for owner-backed curations: ephemeral
     // / recommended curations (and exhibitions via customFetchArtworks) aren't
     // reliably re-openable by id + owner from the landing row.
@@ -240,6 +254,7 @@ class _CurationScreenState extends State<CurationScreen> {
     _removalSignalSub?.cancel();
     _moderationChanges.removeListener(_onModerationChanged);
     _scrollController.dispose();
+    _topContentOpacity.dispose();
     _curatorTapRecognizer.dispose();
     super.dispose();
   }
@@ -260,10 +275,10 @@ class _CurationScreenState extends State<CurationScreen> {
     final ro = ctx.findRenderObject();
     if (ro is! RenderBox || !ro.attached) return;
     final dy = ro.localToGlobal(Offset.zero).dy;
-    final pinTop = MediaQuery.of(context).padding.top + PinnedTopBar.rowHeight;
+    final pinTop = MediaQuery.paddingOf(context).top + PinnedTopBar.rowHeight;
     final fade = ((dy - pinTop) / _topFadeRange).clamp(0.0, 1.0);
-    if ((fade - _topContentOpacity).abs() > 0.005) {
-      setState(() => _topContentOpacity = fade);
+    if ((fade - _topContentOpacity.value).abs() > 0.005) {
+      _topContentOpacity.value = fade;
     }
   }
 
@@ -316,6 +331,7 @@ class _CurationScreenState extends State<CurationScreen> {
   /// active sort, which the fetch resets to curation order. Fetch failures
   /// are swallowed by [_fetchArtworks] — the current list stays on screen.
   Future<void> _refresh() async {
+    if (!widget.isEphemeral) unawaited(_loadLikes());
     await _fetchArtworks();
     if (mounted) _applySort(_sort);
   }
@@ -674,22 +690,87 @@ class _CurationScreenState extends State<CurationScreen> {
     }
   }
 
-  /// Toggle the like state for this curation. Social action — gated behind a
-  /// Profile; in Account mode this prompts the switch/create sheet
-  /// first. The like is device-local for now: mallow_api exposes no
-  /// curation-like endpoint (and the login payload's ContentType has no
-  /// `curation` value), so it persists via [PreferencesService] rather than
-  /// the server. Wire the server call here when the endpoint lands.
-  Future<void> _toggleCurationLike() async {
-    if (!await requireProfile(context)) return;
-    if (!mounted) return;
-    setState(() => _isCurationLiked = !_isCurationLiked);
-    unawaited(
-      sl<PreferencesService>().setCurationLiked(
-        widget.group.id,
-        _isCurationLiked,
-      ),
-    );
+  /// Read the curation's likes.
+  ///
+  /// A like an older build kept on this device is never sent from here. The
+  /// device's list holds curation ids and nothing about who liked them, and it
+  /// is one list for every profile on the phone, so sending it would publish a
+  /// like in the name of whichever profile opened the curation first. The
+  /// heart still shows it, as that build did, until the person taps: only a
+  /// tap, made as the profile that is logged in, reaches the server.
+  Future<void> _loadLikes() async {
+    final epoch = _likeEpoch;
+    final id = widget.group.id;
+    try {
+      final repo = sl<CurationRepository>();
+      final prefs = sl<PreferencesService>();
+      // Loads a proof that is only on disk, which the read needs to know whose
+      // like to look for.
+      await sl<AuthService>().canSendBackgroundSignedRead();
+      final likes = await repo.getLikes(id);
+      if (!mounted || epoch != _likeEpoch) return;
+      setState(() {
+        _likeCount = likes.likes;
+        _isCurationLiked = likes.isLiked || prefs.isCurationLiked(id);
+      });
+      // The server has this profile's like, so the device's note has no more
+      // to say. After the state is shown: a failed write must not hide it.
+      if (likes.isLiked && prefs.isCurationLiked(id)) {
+        await prefs.setCurationLiked(id, false);
+      }
+    } catch (e) {
+      debugPrint('[Curation] likes load failed: ${e.runtimeType}');
+    }
+  }
+
+  /// Like or unlike this curation, optimistically with a revert on failure.
+  /// Social action — gated behind a Profile; in Account mode this prompts the
+  /// switch/create sheet first. [onChanged] runs after every state change, for
+  /// the open options sheet, which the screen's setState does not rebuild.
+  Future<void> _toggleCurationLike(VoidCallback onChanged) async {
+    if (_likeInFlight) return;
+    _likeInFlight = true;
+    try {
+      if (!await requireProfile(context)) return;
+      if (!mounted) return;
+      // A read still under way would bring back the state from before the tap.
+      _likeEpoch++;
+      final wasLiked = _isCurationLiked;
+      final countBefore = _likeCount;
+      void apply(bool isLiked, int count) {
+        if (!mounted) return;
+        setState(() {
+          _isCurationLiked = isLiked;
+          _likeCount = count;
+        });
+        onChanged();
+      }
+
+      apply(!wasLiked, math.max(0, countBefore + (wasLiked ? -1 : 1)));
+      try {
+        final repo = sl<CurationRepository>();
+        final id = widget.group.id;
+        final likes = wasLiked ? await repo.unlike(id) : await repo.like(id);
+        await sl<PreferencesService>().setCurationLiked(id, false);
+        // A read that started while the tap was on the wire (a pull to
+        // refresh) can hold the state from before it and land after this.
+        _likeEpoch++;
+        apply(likes.isLiked, likes.likes);
+      } catch (e) {
+        debugPrint('[Curation] like toggle failed: ${e.runtimeType}');
+        _likeEpoch++;
+        apply(wasLiked, countBefore);
+        if (mounted) {
+          AppSnackBar.show(
+            context,
+            wasLiked ? 'Failed to unlike' : 'Failed to like',
+            type: AppSnackBarType.error,
+          );
+        }
+      }
+    } finally {
+      _likeInFlight = false;
+    }
   }
 
   /// Following is a social action — gated behind a Profile. In
@@ -807,10 +888,9 @@ class _CurationScreenState extends State<CurationScreen> {
                           : 'Like curation',
                       // Toggles in place — the sheet stays open so the state
                       // change is visible.
-                      onTap: () async {
-                        await _toggleCurationLike();
+                      onTap: () => _toggleCurationLike(() {
                         if (sheetContext.mounted) setSheetState(() {});
-                      },
+                      }),
                     ),
                     _OptionsMenuItem(
                       assetPath: 'assets/icons/export.svg',
@@ -924,205 +1004,196 @@ class _CurationScreenState extends State<CurationScreen> {
               controller: _scrollController,
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
-                // --- Header bar: back · "Curation" · kebab ---
-                SliverOpacity(
-                  opacity: _topContentOpacity,
-                  sliver: SliverOverscrollAnchored(
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        left: MallowTheme.spacing20,
-                        right: MallowTheme.spacing20,
-                        top: safeAreaTop + MallowTheme.spacingMd,
-                      ),
-                      child: SizedBox(
-                        height: 40,
-                        child: Row(
-                          children: [
-                            TapTargetExpander(
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => Navigator.of(context).pop(),
-                                child: SizedBox(
-                                  width: 24,
-                                  height: 40,
-                                  child: Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: SvgPicture.asset(
-                                      'assets/icons/arrow_left.svg',
-                                      width: 16,
-                                      height: 16,
-                                      colorFilter: ColorFilter.mode(
-                                        colors.textPrimary,
-                                        BlendMode.srcIn,
+                SliverFadeTransition(
+                  opacity: _topContentOpacityAnimation,
+                  sliver: SliverMainAxisGroup(
+                    slivers: [
+                      // --- Header bar: back · "Curation" · kebab ---
+                      SliverOverscrollAnchored(
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            left: MallowTheme.spacing20,
+                            right: MallowTheme.spacing20,
+                            top: safeAreaTop + MallowTheme.spacingMd,
+                          ),
+                          child: SizedBox(
+                            height: 40,
+                            child: Row(
+                              children: [
+                                TapTargetExpander(
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => Navigator.of(context).pop(),
+                                    child: SizedBox(
+                                      width: 24,
+                                      height: 40,
+                                      child: Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: SvgPicture.asset(
+                                          'assets/icons/arrow_left.svg',
+                                          width: 16,
+                                          height: 16,
+                                          colorFilter: ColorFilter.mode(
+                                            colors.textPrimary,
+                                            BlendMode.srcIn,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ),
-                            Expanded(
-                              child: Text(
-                                'Curation',
-                                textAlign: TextAlign.center,
-                                style: MallowTheme.uiCaption.copyWith(
-                                  color: colors.textPrimary,
+                                Expanded(
+                                  child: Text(
+                                    'Curation',
+                                    textAlign: TextAlign.center,
+                                    style: MallowTheme.uiCaption.copyWith(
+                                      color: colors.textPrimary,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                            SizedBox(
-                              width: 24,
-                              height: 40,
-                              child: showKebab
-                                  ? TapTargetExpander(
-                                      child: GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: _showOptionsSheet,
-                                        child: Align(
-                                          alignment: Alignment.centerRight,
-                                          child: SvgPicture.asset(
-                                            'assets/icons/dots_vertical.svg',
-                                            width: 16,
-                                            height: 16,
-                                            colorFilter: ColorFilter.mode(
-                                              colors.textPrimary,
-                                              BlendMode.srcIn,
+                                SizedBox(
+                                  width: 24,
+                                  height: 40,
+                                  child: showKebab
+                                      ? TapTargetExpander(
+                                          child: GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: _showOptionsSheet,
+                                            child: Align(
+                                              alignment: Alignment.centerRight,
+                                              child: SvgPicture.asset(
+                                                'assets/icons/dots_vertical.svg',
+                                                width: 16,
+                                                height: 16,
+                                                colorFilter: ColorFilter.mode(
+                                                  colors.textPrimary,
+                                                  BlendMode.srcIn,
+                                                ),
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                      ),
-                                    )
-                                  : null,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-
-                // --- Title + subtitle ---
-                SliverOpacity(
-                  opacity: _topContentOpacity,
-                  sliver: SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.only(
-                        left: MallowTheme.spacing20,
-                        right: MallowTheme.spacing20,
-                        top: MallowTheme.spacing20,
-                      ),
-                      child: Row(
-                        children: [
-                          ArtworkMosaic(
-                            imageUrls: _mosaicImageUrls,
-                            size: 48,
-                            borderRadius: BorderRadius.circular(
-                              MallowTheme.radiusPrimary,
-                            ),
-                          ),
-                          const SizedBox(width: MallowTheme.spacing12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _name,
-                                  style: MallowTheme.editorialSection.copyWith(
-                                    color: colors.textPrimary,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const SizedBox(height: MallowTheme.spacingXs),
-                                TextSpanTapTargets(
-                                  span: TextSpan(
-                                    children: [
-                                      if (_curatorName.isNotEmpty) ...[
-                                        const TextSpan(text: 'Curated by '),
-                                        TextSpan(
-                                          text: _curatorName,
-                                          style: TextStyle(
-                                            color: colors.textPrimary,
-                                          ),
-                                          recognizer:
-                                              widget.ownerAddress.isNotEmpty
-                                              ? _curatorTapRecognizer
-                                              : null,
-                                        ),
-                                        const TextSpan(text: ' • '),
-                                      ],
-                                      TextSpan(
-                                        text:
-                                            '$artworkCount artwork${artworkCount == 1 ? '' : 's'}',
-                                      ),
-                                    ],
-                                  ),
-                                  style: MallowTheme.uiCaption.copyWith(
-                                    color: colors.textSecondary,
-                                  ),
+                                        )
+                                      : null,
                                 ),
                               ],
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-
-                // --- Action bar: Follow (like/send/options moved to the header
-                // kebab). Only non-owners of a non-ephemeral curation can follow.
-                if (!widget.isEphemeral && !isOwnCuration)
-                  SliverOpacity(
-                    opacity: _topContentOpacity,
-                    sliver: SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.only(
-                          left: MallowTheme.spacing20,
-                          right: MallowTheme.spacing20,
-                          top: 24,
                         ),
-                        child: Row(
-                          children: [
-                            _PillButton(
-                              label: _isFollowing ? 'Following' : 'Follow',
-                              reserveLabels: const ['Follow', 'Following'],
-                              textColor: _isFollowing
-                                  ? colors.textSecondary
-                                  : colors.textPrimary,
-                              onTap: _onFollowTap,
+                      ),
+
+                      // --- Title + subtitle ---
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.only(
+                            left: MallowTheme.spacing20,
+                            right: MallowTheme.spacing20,
+                            top: MallowTheme.spacing20,
+                          ),
+                          child: Row(
+                            children: [
+                              ArtworkMosaic(
+                                imageUrls: _mosaicImageUrls,
+                                size: 48,
+                                borderRadius: BorderRadius.circular(
+                                  MallowTheme.radiusPrimary,
+                                ),
+                              ),
+                              const SizedBox(width: MallowTheme.spacing12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _name,
+                                      style: MallowTheme.editorialSection
+                                          .copyWith(color: colors.textPrimary),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(
+                                      height: MallowTheme.spacingXs,
+                                    ),
+                                    TextSpanTapTargets(
+                                      span: TextSpan(
+                                        children: [
+                                          if (_curatorName.isNotEmpty) ...[
+                                            const TextSpan(text: 'Curated by '),
+                                            TextSpan(
+                                              text: _curatorName,
+                                              style: TextStyle(
+                                                color: colors.textPrimary,
+                                              ),
+                                              recognizer:
+                                                  widget.ownerAddress.isNotEmpty
+                                                  ? _curatorTapRecognizer
+                                                  : null,
+                                            ),
+                                            const TextSpan(text: ' • '),
+                                          ],
+                                          TextSpan(
+                                            text:
+                                                '$artworkCount artwork${artworkCount == 1 ? '' : 's'}',
+                                          ),
+                                          if (_likeCount > 0)
+                                            TextSpan(
+                                              text:
+                                                  ' • $_likeCount like${_likeCount == 1 ? '' : 's'}',
+                                            ),
+                                        ],
+                                      ),
+                                      style: MallowTheme.uiCaption.copyWith(
+                                        color: colors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                      // --- Action bar: Follow (like/send/options moved to the header
+                      // kebab). Only non-owners of a non-ephemeral curation can follow.
+                      if (!widget.isEphemeral && !isOwnCuration)
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.only(
+                              left: MallowTheme.spacing20,
+                              right: MallowTheme.spacing20,
+                              top: 24,
                             ),
-                          ],
+                            child: Row(
+                              children: [
+                                _PillButton(
+                                  label: _isFollowing ? 'Following' : 'Follow',
+                                  reserveLabels: const ['Follow', 'Following'],
+                                  textColor: _isFollowing
+                                      ? colors.textSecondary
+                                      : colors.textPrimary,
+                                  onTap: _onFollowTap,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+
+                      // In-flow sort/view-mode bar.
+                      SliverToBoxAdapter(
+                        child: SortViewModeBar(
+                          key: _pinHeaderBoxKey,
+                          sortLabel: _sortLabel,
+                          currentSort: _sort,
+                          viewModeIcon: _viewMode.iconAsset,
+                          onSortChanged: _applySort,
+                          onViewModeToggle: _toggleViewMode,
                         ),
                       ),
-                    ),
-                  ),
-
-                // In-flow sort/view-mode bar. Renders in its natural scroll
-                // position. The floating overlay (in the parent Stack) takes
-                // over as this bar reaches the bottom of the overlay's top
-                // bar — see the cross-fade logic below.
-                SliverOpacity(
-                  opacity: _topContentOpacity,
-                  sliver: SliverToBoxAdapter(
-                    child: SortViewModeBar(
-                      key: _pinHeaderBoxKey,
-                      sortLabel: _sortLabel,
-                      currentSort: _sort,
-                      viewModeIcon: _viewMode.iconAsset,
-                      onSortChanged: _applySort,
-                      onViewModeToggle: _toggleViewMode,
-                    ),
+                    ],
                   ),
                 ),
 
                 // --- Content ---
-                if (_loading)
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Center(
-                      child: MallowLoader(color: colors.textPrimary),
-                    ),
-                  )
-                else if (_artworks.isEmpty)
+                if (_artworks.isEmpty && !_loading)
                   SliverFillRemaining(
                     hasScrollBody: false,
                     child: Center(
@@ -1138,16 +1209,19 @@ class _CurationScreenState extends State<CurationScreen> {
                   switch (_viewMode) {
                     ArtworkViewMode.masonry => AllArtMasonry(
                       artworks: _artworks,
+                      isLoading: _loading,
                       onTap: _openArtworkDetail,
                       onLongPress: _showArtworkContextMenu,
                     ),
                     ArtworkViewMode.detail => AllArtDetail(
                       artworks: _artworks,
+                      isLoading: _loading,
                       onTap: _openArtworkDetail,
                       onLongPress: _showArtworkContextMenu,
                     ),
                     ArtworkViewMode.grid => AllArtGrid(
                       artworks: _artworks,
+                      isLoading: _loading,
                       onTap: _openArtworkDetail,
                       onLongPress: _showArtworkContextMenu,
                     ),
@@ -1167,31 +1241,35 @@ class _CurationScreenState extends State<CurationScreen> {
           // during the fade so the row stays aligned with the in-flow bar
           // during the cross-fade.
           Positioned(
-            top: _topFadeRange * _topContentOpacity,
+            top: 0,
             left: 0,
             right: 0,
-            child: IgnorePointer(
-              ignoring: _topContentOpacity > 0.5,
-              child: Opacity(
-                opacity: 1 - _topContentOpacity,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    PinnedTopBar(
-                      topInset: safeAreaTop,
-                      title: _name,
-                      onBack: () => Navigator.of(context).pop(),
-                      onMenuTap: showKebab ? _showOptionsSheet : null,
-                    ),
-                    SortViewModeBar(
-                      sortLabel: _sortLabel,
-                      currentSort: _sort,
-                      viewModeIcon: _viewMode.iconAsset,
-                      onSortChanged: _applySort,
-                      onViewModeToggle: _toggleViewMode,
-                    ),
-                  ],
+            child: ValueListenableBuilder<double>(
+              valueListenable: _topContentOpacity,
+              builder: (context, opacity, child) => Transform.translate(
+                offset: Offset(0, _topFadeRange * opacity),
+                child: IgnorePointer(
+                  ignoring: opacity > 0.5,
+                  child: Opacity(opacity: 1 - opacity, child: child),
                 ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  PinnedTopBar(
+                    topInset: safeAreaTop,
+                    title: _name,
+                    onBack: () => Navigator.of(context).pop(),
+                    onMenuTap: showKebab ? _showOptionsSheet : null,
+                  ),
+                  SortViewModeBar(
+                    sortLabel: _sortLabel,
+                    currentSort: _sort,
+                    viewModeIcon: _viewMode.iconAsset,
+                    onSortChanged: _applySort,
+                    onViewModeToggle: _toggleViewMode,
+                  ),
+                ],
               ),
             ),
           ),

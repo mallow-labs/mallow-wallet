@@ -115,6 +115,33 @@ class EthGasMarket {
     );
   }
 
+  /// The EIP-1559 fees a transaction at the market tier would be priced with,
+  /// read from a `suggestedGasFees` response, or null when the response holds
+  /// no usable fee.
+  ///
+  /// [EthGasMarket.fromSuggestedGasFees] does not throw on a malformed body:
+  /// a missing or unreadable field parses as zero. A caller that takes the
+  /// fee from here instead of asking the node must not take that zero for a
+  /// fee, or the review shows a transaction that costs nothing. Null tells it
+  /// to ask the node.
+  static EthFeeData? feeDataFromSuggestedGasFees(Map<String, dynamic> json) {
+    final EthGasMarket parsed;
+    try {
+      parsed = EthGasMarket.fromSuggestedGasFees(json);
+    } catch (_) {
+      return null;
+    }
+    final maxFeePerGas = parsed.market.maxFeePerGas;
+    if (maxFeePerGas <= BigInt.zero || parsed.baseFeeWei <= BigInt.zero) {
+      return null;
+    }
+    return EthFeeData(
+      baseFeePerGas: parsed.baseFeeWei,
+      maxPriorityFeePerGas: parsed.market.maxPriorityFeePerGas,
+      maxFeePerGas: maxFeePerGas,
+    );
+  }
+
   /// Fetch and parse the live fee market in one call — the single gas-market
   /// entry point the send and artwork EVM transfer services share (each service
   /// exposes a thin `gasMarket()` delegating here, replacing the verbatim

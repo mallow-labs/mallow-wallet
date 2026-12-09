@@ -46,12 +46,18 @@ import 'staking_season_banner.dart';
 /// what stops the staking banner — which renders off aggregated session
 /// balances, including a *view-only* Solana wallet's — from opening a stake
 /// form that has no signer and cannot fund.
-Future<void> showStakeSheet(BuildContext context) {
+///
+/// [tokenBalances] is for a caller outside the tabs, where no
+/// [TokenBalanceBloc] is provided; it stays the caller's to close.
+Future<void> showStakeSheet(
+  BuildContext context, {
+  TokenBalanceBloc? tokenBalances,
+}) {
   if (guardUnsupportedChain(context, AppFlow.stakeNative, action: 'Staking')) {
     return Future<void>.value();
   }
   unawaited(sl<RemoteConfigService>().refreshIfStale());
-  final tokenBalanceBloc = context.read<TokenBalanceBloc>();
+  final tokenBalanceBloc = tokenBalances ?? context.read<TokenBalanceBloc>();
   return showMallowSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -252,14 +258,19 @@ class _StakingSheetState extends State<StakingSheet> {
 
   Widget _body(BuildContext context, StakingState state) {
     final colors = context.mallowColors;
+    // Only a season with SMORES to share gets a banner. The API can report no
+    // season, or one with an empty reward pool, and neither is announced.
+    final data = state.data;
+    final season = data != null && data.hasRewardSeason
+        ? data.currentSeason
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (state.data != null &&
-            state.data!.currentSeason.season != _dismissedSeason) ...[
+        if (season != null && season.season != _dismissedSeason) ...[
           StakingSeasonBanner(
-            season: state.data!.currentSeason,
-            onDismiss: () => _dismissBanner(state.data!.currentSeason.season),
+            season: season,
+            onDismiss: () => _dismissBanner(season.season),
           ),
           const SizedBox(height: MallowTheme.spacingLg),
         ],

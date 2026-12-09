@@ -301,6 +301,22 @@ class WalletRepository {
     return rows.map(_walletRowToInfo).toList();
   }
 
+  /// Every wallet on the device, most recently used first (see
+  /// [markWalletsUsed]); wallets never used follow, newest first.
+  Future<List<WalletInfo>> getWalletsByRecentUse() async {
+    final rows = await _db.getWalletsByRecentUse();
+    return rows.map(_walletRowToInfo).toList();
+  }
+
+  /// Records that the wallets in [walletIds] are in use now. Ids with no row,
+  /// such as a profile's view-only placeholders, are ignored.
+  ///
+  /// Deliberately not taken through [_locked]: a usage stamp changes no wallet,
+  /// so it must not bump [walletsRevision]. Listeners of that counter re-read
+  /// the wallets, and one of them stamps usage itself, which would loop.
+  Future<void> markWalletsUsed(Iterable<String> walletIds) =>
+      _db.markWalletsUsed(walletIds, _nowSeconds());
+
   /// Get all seed phrases.
   Future<List<SeedPhraseInfo>> getAllSeedPhrases() async {
     final rows = await _db.getAllSeedPhrases();
@@ -371,10 +387,24 @@ class WalletRepository {
   /// A pure read: every wallet is assigned its account at creation time, so no
   /// reconciliation pass is needed here.
   Future<List<Account>> getAccountViews() async {
-    final accountRows = await _db.getAllAccounts();
+    final results = await Future.wait<Object>([
+      _db.getAllAccounts(),
+      _db.getAllWallets(),
+    ]);
+    final accountRows = results[0] as List<AccountRow>;
+    final allWallets = results[1] as List<Wallet>;
+    final walletsByAccount = <String, List<Wallet>>{};
+    for (final w in allWallets) {
+      final accountId = w.accountId;
+      if (accountId == null) continue;
+      (walletsByAccount[accountId] ??= []).add(w);
+    }
     final result = <Account>[];
     for (final a in accountRows) {
-      final walletRows = await _db.getWalletsForAccount(a.id);
+      final walletRows = walletsByAccount[a.id] ?? const <Wallet>[];
+      if (walletRows.length > 1) {
+        walletRows.sort((x, y) => x.sortIndex.compareTo(y.sortIndex));
+      }
       result.add(
         Account(
           id: a.id,
@@ -2750,9 +2780,13 @@ class WalletRepository {
         : _decodeGraph(graphJson);
     if (stored == null) return const DormantRestoreResult();
 
-    final dbSeeds = await _db.getAllSeedPhrases();
+    final dbResults = await Future.wait<Object>([
+      _db.getAllSeedPhrases(),
+      _db.getAllWallets(),
+    ]);
+    final dbSeeds = dbResults[0] as List<SeedPhrase>;
     final dbSeedIds = dbSeeds.map((s) => s.id).toSet();
-    final dbWallets = await _db.getAllWallets();
+    final dbWallets = dbResults[1] as List<Wallet>;
     final dbWalletIds = dbWallets.map((w) => w.id).toSet();
 
     final storedAccounts = _entries(stored['accounts']);

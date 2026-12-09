@@ -63,6 +63,8 @@ void main() {
 
   for (final (name, screen) in [
     ('Add account', const AddAccountScreen()),
+    // The welcome screen's "More options".
+    ('Import options (onboarding)', const AddAccountScreen(isOnboarding: true)),
     ('Add wallet', const AddWalletScreen(accountId: 'acct-1')),
   ]) {
     group(name, () {
@@ -86,22 +88,23 @@ void main() {
   }
 
   group('Welcome ("I already have a wallet")', () {
-    testWidgets('one hardware button, wired to its callback', (tester) async {
+    testWidgets('no hardware button on the sheet: "More options" leads to the '
+        'list that has the row', (tester) async {
       var tapped = false;
       await pump(
         tester,
         ImportWalletMenu(
           onGoogleSignIn: () async => null,
           onAppleSignIn: () async => null,
-          onPrivateKeyTap: () {},
-          onHardwareWalletTap: () => tapped = true,
           onRecoveryPhraseTap: () {},
+          onMoreOptionsTap: () => tapped = true,
         ),
       );
 
+      expect(find.text('Use a hardware wallet'), findsNothing);
       expect(find.text('Use Ledger'), findsNothing);
       expect(find.text('Use Keystone'), findsNothing);
-      await tester.tap(find.text('Use a hardware wallet'));
+      await tester.tap(find.text('More options'));
       expect(tapped, isTrue);
     });
   });

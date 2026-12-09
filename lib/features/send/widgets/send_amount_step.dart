@@ -4,6 +4,7 @@ import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/utils/decimal_input_formatter.dart';
 import '../../../shared/utils/price_format.dart';
 import '../../../shared/utils/token_image_utils.dart';
+import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/mallow_pill_field.dart';
 import '../../../shared/widgets/tap_target_expander.dart';
 import '../../portfolio/models/token_balance.dart';
@@ -27,6 +28,7 @@ class SendAmountStep extends StatelessWidget {
     required this.onNext,
     this.sourceAddress,
     this.onSwitch,
+    this.isComputingMax = false,
     this.amountLocked = false,
     this.requestNote,
     super.key,
@@ -40,6 +42,10 @@ class SendAmountStep extends StatelessWidget {
   /// `~$8.42`-style equivalent of the typed amount, or null when no price.
   final String? fiatText;
   final bool isValidating;
+
+  /// Max is reading the balance and pricing the fee. Shows a spinner on the
+  /// Max chip and holds Half, Max and Next until the amount lands.
+  final bool isComputingMax;
   final ValueChanged<String> onChanged;
   final VoidCallback onHalf;
   final VoidCallback onMax;
@@ -132,16 +138,20 @@ class SendAmountStep extends StatelessWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                _Chip(label: 'Half', onTap: onHalf),
+                _Chip(label: 'Half', onTap: isComputingMax ? null : onHalf),
                 const SizedBox(width: MallowTheme.spacingSm),
-                _Chip(label: 'Max', onTap: onMax),
+                _Chip(
+                  label: 'Max',
+                  onTap: isComputingMax ? null : onMax,
+                  isLoading: isComputingMax,
+                ),
               ],
             ),
           const Spacer(),
           const SizedBox(height: MallowTheme.spacingMd),
           SendStepButtons(
             primaryLabel: 'Next',
-            isLoading: isValidating,
+            isLoading: isValidating || isComputingMax,
             onCancel: onCancel,
             onPrimary: onNext,
             sourceAddress: sourceAddress,
@@ -164,10 +174,19 @@ class SendAmountStep extends StatelessWidget {
 }
 
 class _Chip extends StatelessWidget {
-  const _Chip({required this.label, required this.onTap});
+  const _Chip({
+    required this.label,
+    required this.onTap,
+    this.isLoading = false,
+  });
 
   final String label;
-  final VoidCallback onTap;
+
+  /// Null disables the chip.
+  final VoidCallback? onTap;
+
+  /// Swaps the label for a spinner, keeping the chip's size.
+  final bool isLoading;
 
   @override
   Widget build(BuildContext context) {
@@ -185,9 +204,26 @@ class _Chip extends StatelessWidget {
             border: Border.all(color: colors.divider),
             borderRadius: BorderRadius.circular(MallowTheme.radiusPrimary),
           ),
-          child: Text(
-            label,
-            style: MallowTheme.uiCaption.copyWith(color: colors.textPrimary),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Opacity(
+                opacity: isLoading ? 0 : 1,
+                child: Text(
+                  label,
+                  style: MallowTheme.uiCaption.copyWith(
+                    color: onTap == null && !isLoading
+                        ? colors.textTertiary
+                        : colors.textPrimary,
+                  ),
+                ),
+              ),
+              if (isLoading)
+                Semantics(
+                  label: 'Calculating $label',
+                  child: MallowLoader(size: 14, color: colors.textSecondary),
+                ),
+            ],
           ),
         ),
       ),

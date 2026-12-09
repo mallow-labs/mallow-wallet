@@ -15,19 +15,31 @@ List<String> _table(int length, {int seed = 1}) => [
 void main() {
   late Directory dir;
   late File file;
+  final opened = <SolanaLookupTableCache>[];
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('lookup_tables');
     file = File('${dir.path}/tables.json');
   });
-  tearDown(() => dir.delete(recursive: true));
+  tearDown(() async {
+    // A store queues a write; deleting the directory while it is still
+    // running fails with "Directory not empty" once it lands a file.
+    for (final tables in opened) {
+      await tables.idle;
+    }
+    opened.clear();
+    await dir.delete(recursive: true);
+  });
 
-  SolanaLookupTableCache cache({int maxTables = 64, int maxBytes = 1 << 20}) =>
-      SolanaLookupTableCache(
-        file: () async => file,
-        maxTables: maxTables,
-        maxBytes: maxBytes,
-      );
+  SolanaLookupTableCache cache({int maxTables = 64, int maxBytes = 1 << 20}) {
+    final tables = SolanaLookupTableCache(
+      file: () async => file,
+      maxTables: maxTables,
+      maxBytes: maxBytes,
+    );
+    opened.add(tables);
+    return tables;
+  }
 
   test('answers only the indexes it holds', () async {
     final tables = cache();

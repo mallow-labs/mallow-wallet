@@ -220,53 +220,50 @@ class _TokenDetailViewState extends State<_TokenDetailView>
                     onTabSelected: (i) => setState(() => _activeTab = i),
                   ),
                 ),
-                // Tab content — history is full width; other tabs get horizontal padding.
-                SliverToBoxAdapter(
-                  child: AnimatedTabContent(
-                    activeIndex: _activeTab,
-                    builder: (_, i) => switch (i) {
-                      0 => Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          MallowTheme.spacing20,
-                          24,
-                          MallowTheme.spacing20,
-                          0,
+                // Tab content — render History as a virtualized SliverList so
+                // paginated transfer rows are built lazily instead of eagerly
+                // instantiated inside a SliverToBoxAdapter Column.
+                if (_activeTab == 2)
+                  TokenHistorySliver(
+                    activities: loaded?.activities ?? const [],
+                    tokenMint: token.mint,
+                    isLoadingMore: loaded?.isLoadingMoreHistory ?? false,
+                    onActivityTap: _showActivityDetail,
+                  )
+                else
+                  SliverToBoxAdapter(
+                    child: AnimatedTabContent(
+                      activeIndex: _activeTab,
+                      builder: (_, i) => switch (i) {
+                        0 => Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            MallowTheme.spacing20,
+                            24,
+                            MallowTheme.spacing20,
+                            0,
+                          ),
+                          child: TokenOverviewTab(
+                            token: token,
+                            tokenInfo: loaded?.tokenInfo,
+                            isLoading: loaded == null,
+                          ),
                         ),
-                        child: TokenOverviewTab(
-                          token: token,
-                          tokenInfo: loaded?.tokenInfo,
-                          isLoading: loaded == null,
+                        1 => Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            MallowTheme.spacing20,
+                            24,
+                            MallowTheme.spacing20,
+                            0,
+                          ),
+                          child: TokenSecurityTab(
+                            tokenInfo: loaded?.tokenInfo,
+                            chain: token.chain,
+                          ),
                         ),
-                      ),
-                      1 => Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          MallowTheme.spacing20,
-                          24,
-                          MallowTheme.spacing20,
-                          0,
-                        ),
-                        child: TokenSecurityTab(
-                          tokenInfo: loaded?.tokenInfo,
-                          chain: token.chain,
-                        ),
-                      ),
-                      2 => Padding(
-                        // 4 + ActivityDayHeader's internal top (20) = 24,
-                        // matching the overview/security tab top gap above.
-                        padding: const EdgeInsets.only(
-                          top: MallowTheme.spacingXs,
-                        ),
-                        child: TokenHistoryTab(
-                          activities: loaded?.activities ?? const [],
-                          tokenMint: token.mint,
-                          isLoadingMore: loaded?.isLoadingMoreHistory ?? false,
-                          onActivityTap: _showActivityDetail,
-                        ),
-                      ),
-                      _ => const SizedBox.shrink(),
-                    },
+                        _ => const SizedBox.shrink(),
+                      },
+                    ),
                   ),
-                ),
                 // Bottom padding for action bar (only when it's shown)
                 if (!_isViewOnly)
                   const SliverToBoxAdapter(child: SizedBox(height: 100)),

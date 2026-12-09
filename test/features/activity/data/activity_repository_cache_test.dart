@@ -69,6 +69,24 @@ void main() {
 
   const wallet = '0x8332f42f02ef59d9425bd291f5901736bed1f801';
 
+  test('a cached row keeps the label the server gave it', () async {
+    // The label is all an unrecognised transaction has to show, so losing it in
+    // the cache turned a named row back into "Unknown transaction".
+    const activity = api.Activity(
+      id: 'sig-app',
+      type: api.ActivityType.unknown,
+      timestamp: 1700000002,
+      signature: 'sig-app',
+      status: api.ActivityStatus.finalized,
+      data: {'programIds': <String>[], 'fee': 0.000005},
+      displayLabel: 'App interaction: Squads v4',
+    );
+    await repo.cacheActivities(wallet, [activity]);
+
+    final cached = await repo.getCachedActivities(wallet, limit: 10);
+    expect(cached.single.displayLabel, 'App interaction: Squads v4');
+  });
+
   // A high-value 18-decimal transfer scales to a raw smallest-unit value that
   // overflows int64 (1000 × 10^18 = 1e21 > 9.22e18). The denormalized
   // `Activities.amount` cache column cannot hold it; before the overflow guard,

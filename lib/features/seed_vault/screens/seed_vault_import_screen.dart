@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -8,6 +10,7 @@ import '../../../core/router/auth_state_notifier.dart';
 import '../../../core/services/preferences_service.dart';
 import '../../../core/services/seed_vault_service.dart';
 import '../../../core/services/wallet_repository.dart';
+import '../../../core/session/session_manager.dart';
 import '../../../di.dart';
 import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/widgets/app_snack_bar.dart';
@@ -54,6 +57,11 @@ class _SeedVaultFlowBody extends StatelessWidget {
         if (state is SeedVaultImported) {
           final authNotifier = sl<AuthStateNotifier>();
           if (!authNotifier.hasCompletedOnboarding) {
+            // A first import whose address a mallow profile links starts
+            // the session on that profile. Not awaited: the lock setup that
+            // follows takes far longer than the lookup, and nothing here
+            // shows progress for it.
+            unawaited(sl<SessionManager>().adoptImportedProfile());
             authNotifier.onWalletCreated();
             context.go(AppRoutes.biometricSetup);
           } else {

@@ -117,6 +117,22 @@ void main() {
     verifyNever(mockDas.getAsset(any));
   });
 
+  test('a Tezos asset makes no request and reads as not resolved, so the '
+      'Details tab states no royalty for it', () async {
+    final permissions = await service.checkPermissions(
+      'KT1LN4LPSqTMS7Sd2CJw4bbDGRkMv2t68Fy9-12',
+    );
+
+    expect(permissions.resolveFailed, isTrue);
+    expect(permissions.onChainRoyaltyBps, isNull);
+    expect(permissions.canTransfer, isFalse);
+    expect(permissions.canBurn, isFalse);
+    expect(permissions.canEdit, isFalse);
+    expect(permissions.canList, isFalse);
+    verifyNever(mockDas.getAsset(any));
+    verifyNever(mockWallet.getAddress());
+  });
+
   DigitalAsset asset({
     TokenStandard standard = TokenStandard.nft,
     String? owner = me,
@@ -256,6 +272,47 @@ void main() {
       when(mockDas.getAsset(mint)).thenThrow(Exception('down'));
       final p = await service.checkPermissions(mint);
       expect(p.hasCorePermanentDelegate, isFalse);
+    });
+
+    // Collector Crypt and Phygitals vault the physical card behind each asset,
+    // and their permanent delegates are what redeems it: the buy sheets do not
+    // warn about them. The flag itself stays, for the bid sheet.
+    for (final vault in coreListingDelegateWarningExemptCollections) {
+      test(
+        'the card vault collection $vault is exempt from the buy warning',
+        () async {
+          when(mockDas.getAsset(mint)).thenAnswer(
+            (_) async => DigitalAsset.fromJson({
+              'id': mint,
+              'interface': 'MplCoreAsset',
+              'grouping': [
+                {'group_key': 'collection', 'group_value': vault},
+              ],
+            }),
+          );
+          when(mockDas.getAsset(vault)).thenAnswer(
+            (_) async => DigitalAsset.fromJson({
+              'id': vault,
+              'interface': 'MplCoreCollection',
+              'plugins': pluginOf('permanent_transfer_delegate'),
+            }),
+          );
+          final p = await service.checkPermissions(mint);
+          expect(p.hasCorePermanentDelegate, isTrue, reason: vault);
+          expect(p.coreListingDelegateWarningExempt, isTrue, reason: vault);
+        },
+      );
+    }
+
+    test('any other collection is not exempt', () async {
+      final p = await checkWith(
+        coreAsset(),
+        collection: coreCollection(
+          plugins: pluginOf('permanent_transfer_delegate'),
+        ),
+      );
+      expect(p.hasCorePermanentDelegate, isTrue);
+      expect(p.coreListingDelegateWarningExempt, isFalse);
     });
   });
 
@@ -424,7 +481,7 @@ void main() {
     // whether the row is offered at all, so both directions are user-visible
     // bugs. `false` for every cNFT — what this file used to pin, on a stale
     // "the v2 builder rejects cnft" note — permanently stranded the standard:
-    // `/v2/tx/assets/burn` dispatches `cnft` to `build_cnft_burn_ixs` and
+    // `/v3/tx/assets/burn` dispatches `cnft` to `build_cnft_burn_ixs` and
     // builds a Bubblegum `Burn` / `BurnV2` for either tree version.
     test('cNFT owner can burn — the v2 builder has a cnft arm', () async {
       final p = await checkWith(asset(standard: TokenStandard.cnft));

@@ -16,9 +16,6 @@ import '../../portfolio/data/portfolio_repository.dart';
 import '../../portfolio/services/portfolio_bloc.dart';
 import 'profile_image_uploader.dart';
 
-/// Cache TTL for user profiles (5 minutes).
-const _staleTtl = Duration(minutes: 5);
-
 /// Repository for fetching user profile data and managing follows.
 ///
 /// The artwork and collection lists of someone else's profile, and the
@@ -45,14 +42,13 @@ class UserProfileRepository {
   final PortfolioRepository _portfolio;
   final ProfileImageUploader _uploader;
 
-  /// Get cached profile data if within TTL.
+  /// Get cached profile data for stale-while-revalidate instant first paint.
+  /// Callers always revalidate against the network right after, so stale rows
+  /// are served instead of dropping back to a blank skeleton.
   Future<CachedProfileData?> getCachedProfile(String address) async {
     try {
       final row = await _db.getCachedUserProfile(address);
       if (row == null) return null;
-
-      final cachedAt = CacheFreshness.fromEpochSeconds(row.cachedAt);
-      if (CacheFreshness.isStale(cachedAt, _staleTtl)) return null;
 
       return CachedProfileData.fromJsonString(row.jsonData);
     } catch (e) {
@@ -477,19 +473,26 @@ class UserProfileRepository {
     final body = <String, dynamic>{'user': fields};
     // Absent, never null — the backend's `pfpPath`/`bannerPath` are
     // `z.string().optional()`, which rejects an explicit null with a 400.
-    if (pfp != null) {
-      body['pfpPath'] = await _uploader.upload(
-        bytes: pfp.bytes,
-        fileName: pfp.fileName,
-        type: api.CreateProfileUploadRequestType.pfp,
-      );
-    }
-    if (banner != null) {
-      body['bannerPath'] = await _uploader.upload(
-        bytes: banner.bytes,
-        fileName: banner.fileName,
-        type: api.CreateProfileUploadRequestType.banner,
-      );
+    final uploadFutures = <Future<void>>[
+      if (pfp != null)
+        _uploader
+            .upload(
+              bytes: pfp.bytes,
+              fileName: pfp.fileName,
+              type: api.CreateProfileUploadRequestType.pfp,
+            )
+            .then((path) => body['pfpPath'] = path),
+      if (banner != null)
+        _uploader
+            .upload(
+              bytes: banner.bytes,
+              fileName: banner.fileName,
+              type: api.CreateProfileUploadRequestType.banner,
+            )
+            .then((path) => body['bannerPath'] = path),
+    ];
+    if (uploadFutures.isNotEmpty) {
+      await Future.wait(uploadFutures);
     }
 
     final response = await _api.updateProfile(body);
@@ -501,11 +504,18 @@ class UserProfileRepository {
   /// [disabledChains] is the full set of chain wire-ids the user has switched
   /// off (e.g. `['tezos']`); Solana can never be disabled. Only meaningful in
   /// a Profile (signed-login) session. Returns the fresh user + details.
+  ///
+  /// Each field is sent only when non-null: absent leaves the stored value
+  /// alone, and the backend rejects an explicit null. A caller that only means
+  /// to change [apiDistribution] passes `null` for [disabledChains], so a list
+  /// it read earlier cannot undo a chain change made since on another device.
   Future<api.UserWithDetailsResult> updateSettings(
-    List<String> disabledChains,
-  ) async {
+    List<String>? disabledChains, {
+    bool? apiDistribution,
+  }) async {
     final response = await _api.updateSettings({
-      'disabledChains': disabledChains,
+      'disabledChains': ?disabledChains,
+      'apiDistribution': ?apiDistribution,
     });
     return response.result;
   }

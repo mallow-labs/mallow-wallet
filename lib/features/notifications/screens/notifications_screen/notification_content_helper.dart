@@ -8,6 +8,7 @@ class NotificationContents {
     this.linkLabel,
     this.extraLinkLabel,
     this.extraLinkPath,
+    this.imageUrl,
   });
 
   final String title;
@@ -16,6 +17,10 @@ class NotificationContents {
   final String? linkLabel;
   final String? extraLinkLabel;
   final String? extraLinkPath;
+
+  /// The raw artwork image a row shows beside its copy. Only a received
+  /// artwork sets it.
+  final String? imageUrl;
 }
 
 class NotificationContentHelper {
@@ -758,6 +763,65 @@ class NotificationContentHelper {
           linkPath: link,
           linkLabel: link != null ? 'View profile' : null,
         );
+
+      // ---- Transfers ----
+      // The same words as the push the backend renders for this type.
+      case api.NotificationType.assetReceived:
+        final from = _fromSender(data);
+        // A row that names its transaction opens it in the receiving wallet's
+        // activity (see `_handleTap`), and says so. An artwork opens its own
+        // page instead, as that wallet.
+        final transferLabel = ReceivedTransferTarget.fromData(data) != null
+            ? 'View transfer'
+            : null;
+        switch (data['kind'] as String?) {
+          case 'nft':
+            final nft = data['nft'] as Map<String, dynamic>?;
+            return NotificationContents(
+              title: 'Artwork received',
+              message: nft != null
+                  ? 'You received "${_nftName(nft)}"$from'
+                  : null,
+              linkPath: _artworkLink(nft),
+              linkLabel: _artworkLink(nft) != null
+                  ? 'View artwork'
+                  : transferLabel,
+              imageUrl: _nonEmpty(nft?['imageUrl'] as String?),
+            );
+          case 'multiple':
+            final count = (data['count'] as num?)?.toInt();
+            return NotificationContents(
+              title: 'Transfer received',
+              message: count != null ? 'You received $count assets$from' : null,
+              linkLabel: transferLabel,
+            );
+          default:
+            // 'token', which covers native coins. The backend formats the
+            // amount (`amountText`, "25 USDC"), so it is printed as sent and
+            // never rebuilt from `amount`. A token or several assets have no
+            // screen of their own, so the row has no link path: without a
+            // transaction to open, a tap does nothing.
+            final amountText = _nonEmpty(data['amountText'] as String?);
+            return NotificationContents(
+              title: 'Transfer received',
+              message: amountText != null
+                  ? 'You received $amountText$from'
+                  : null,
+              linkLabel: transferLabel,
+            );
+        }
+      // ---- Account ----
+      // The same words as the webapp's row for this type.
+      case api.NotificationType.termsUpdated:
+        final date = _termsEffectiveDate(data['effectiveDate']);
+        return NotificationContents(
+          title: "We've updated our terms",
+          message:
+              'New API terms took effect on $date. You can choose whether '
+              'your profile appears in the mallow API.',
+          linkPath: termsPageLink,
+          linkLabel: 'Read the terms',
+        );
       case api.NotificationType.test:
         return NotificationContents(
           title: 'Test notification',
@@ -771,6 +835,29 @@ class NotificationContentHelper {
           message: 'Unable to display notification',
         );
     }
+  }
+
+  /// The legal page a terms notice opens, on the web: it has no screen here.
+  static const termsPageLink = 'https://mallow.art/terms.html';
+
+  static const _months = [
+    'January', 'February', 'March', 'April', 'May', 'June', 'July', //
+    'August', 'September', 'October', 'November', 'December',
+  ];
+
+  /// "31 January 2027" for a real `YYYY-MM-DD` day; anything else as stored.
+  static String _termsEffectiveDate(Object? value) {
+    final raw = value is String ? value : '';
+    final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(raw);
+    if (match == null) return raw;
+    final year = int.parse(match.group(1)!);
+    final month = int.parse(match.group(2)!);
+    final day = int.parse(match.group(3)!);
+    final date = DateTime.utc(year, month, day);
+    if (date.year != year || date.month != month || date.day != day) {
+      return raw;
+    }
+    return '$day ${_months[month - 1]} $year';
   }
 
   static String _fallbackTitle(api.NotificationType type) {
@@ -800,6 +887,24 @@ class NotificationContentHelper {
       _shortAddr(address) ??
       _shortAddr(_getFirstAddress(user)) ??
       '';
+
+  /// `" from @username"` for a received transfer, or nothing.
+  ///
+  /// The sender's profile when the backend found one (`@username`, else its
+  /// first address, truncated), else the sending address, truncated. A
+  /// transfer with no single sender has neither, and the sentence ends at
+  /// what was received.
+  static String _fromSender(Map<String, dynamic> data) {
+    final user = data['senderUser'] as Map<String, dynamic>?;
+    final sender =
+        _getUsername(user) ??
+        _shortAddr(_getFirstAddress(user)) ??
+        _shortAddr(data['sender'] as String?);
+    return sender == null ? '' : ' from $sender';
+  }
+
+  static String? _nonEmpty(String? value) =>
+      value == null || value.isEmpty ? null : value;
 
   /// Format a raw (smallest-unit) amount in `data[amountKey]` with its token
   /// symbol, matching the webapp's `formatPriceWithSymbol`. A missing amount

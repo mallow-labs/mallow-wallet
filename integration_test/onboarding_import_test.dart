@@ -60,6 +60,7 @@ import 'package:mallow_wallet/core/services/wallet_repository.dart';
 import 'package:mallow_wallet/core/utils/address_format.dart';
 import 'package:mallow_wallet/di.dart';
 import 'package:mallow_wallet/features/accounts/screens/import_wallets_from_phrase_screen.dart';
+import 'package:mallow_wallet/features/accounts/screens/watch_address_screen.dart';
 import 'package:mallow_wallet/features/accounts/widgets/account_picker_card.dart';
 import 'package:mallow_wallet/features/home/screens/home_screen.dart';
 import 'package:mallow_wallet/features/home/widgets/account_menu_drawer.dart';
@@ -618,6 +619,46 @@ void main() {
     );
   }, timeout: _long);
 
+  testWidgets('ONB-124 a watch address as the first wallet continues into '
+      'onboarding', (tester) async {
+    await restartApp(tester);
+    // Welcome -> "I already have a wallet" -> "More options" -> "Watch
+    // address". The device holds no wallet here, so this also proves the list
+    // and the watch screen get past the router's no-wallet guard.
+    await pumpUntil(
+      tester,
+      find.text('I already have a wallet'),
+      label: 'Welcome screen',
+    );
+    await tapAndSettle(tester, find.text('I already have a wallet'));
+    await pumpUntil(
+      tester,
+      find.text('More options'),
+      label: 'Import-wallet menu',
+    );
+    await tapAndSettle(tester, find.text('More options'));
+    await pumpUntil(
+      tester,
+      find.text('Import mallow profile'),
+      label: 'Import options list',
+    );
+    await tapAndSettle(tester, find.text('Watch address'));
+    await pumpUntil(
+      tester,
+      find.text(kWatchAddressIntro),
+      label: 'watch-address screen',
+      rounds: 150,
+    );
+    await _enterWatchAddress(tester, kTestWalletSolanaLegacy);
+    await tapAndSettle(tester, find.widgetWithText(MallowButton, 'Continue'));
+
+    // Like every other first import it goes on to the app-lock setup, not
+    // straight into the app.
+    await completePinSetup(tester);
+    await _waitForHome(tester);
+    expect(await _persistedAddresses(), contains(kTestWalletSolanaLegacy));
+  }, timeout: _long);
+
   testWidgets(
     'ONB-059 adding a watch-only Ethereum address',
     (tester) async {
@@ -910,7 +951,8 @@ Future<void> _openGeneratedPhraseScreen(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 800));
 }
 
-/// Welcome -> "I already have a wallet" -> "Use a private key".
+/// Welcome -> "I already have a wallet" -> "More options" -> "Import private
+/// key".
 Future<void> _openPrivateKeyEntryFromWelcome(WidgetTester tester) async {
   await pumpUntil(
     tester,
@@ -920,10 +962,16 @@ Future<void> _openPrivateKeyEntryFromWelcome(WidgetTester tester) async {
   await tapAndSettle(tester, find.text('I already have a wallet'));
   await pumpUntil(
     tester,
-    find.text('Use a private key'),
+    find.text('More options'),
     label: 'Import-wallet menu',
   );
-  await tapAndSettle(tester, find.text('Use a private key'));
+  await tapAndSettle(tester, find.text('More options'));
+  await pumpUntil(
+    tester,
+    find.text('Import private key'),
+    label: 'Import options list',
+  );
+  await tapAndSettle(tester, find.text('Import private key'));
 }
 
 /// Welcome -> private key -> summary -> PIN -> Home.
@@ -1003,7 +1051,7 @@ Future<void> _openWatchAddressScreen(WidgetTester tester) async {
   await tapAndSettle(tester, find.text('Watch address'));
   await pumpUntil(
     tester,
-    find.text('Enter the wallet you want to watch'),
+    find.text(kWatchAddressIntro),
     label: 'watch-address screen',
     rounds: 150,
   );

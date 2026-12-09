@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
@@ -11,11 +9,9 @@ import '../../../core/services/social_auth_service.dart';
 import '../../../di.dart';
 import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/widgets/mallow_button.dart';
-import '../../accounts/screens/hardware_wallet_chooser_screen.dart';
 import '../widgets/artwork_ring_3d.dart';
 import '../widgets/create_wallet_menu.dart';
 import '../widgets/import_wallet_menu.dart';
-import '../../seed_vault/widgets/seed_vault_entry.dart';
 
 /// Welcome/splash screen for new users.
 ///
@@ -30,23 +26,6 @@ class WelcomeScreen extends StatefulWidget {
 }
 
 class _WelcomeScreenState extends State<WelcomeScreen> {
-  /// Whether this device has a Seed Vault implementation. Probed once here
-  /// rather than inside the import sheet so the sheet stays a pure view, and so
-  /// the row is never briefly present and then gone.
-  bool _seedVaultAvailable = false;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_probeSeedVault());
-  }
-
-  Future<void> _probeSeedVault() async {
-    final available = await isSeedVaultAvailable();
-    if (!mounted || !available) return;
-    setState(() => _seedVaultAvailable = true);
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -202,24 +181,15 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       context,
       onGoogleSignIn: () => sl<SocialAuthService>().signInWithGoogle(),
       onAppleSignIn: () => sl<SocialAuthService>().signInWithApple(),
-      onPrivateKeyTap: () {
-        Navigator.pop(context);
-        context.push(AppRoutes.importPrivateKeyGlobal);
-      },
-      onHardwareWalletTap: () {
-        Navigator.pop(context);
-        openHardwareWalletImport(context);
-      },
-      // Null on a device without Seed Vault, which hides the row entirely.
-      onSeedVaultTap: _seedVaultAvailable
-          ? () {
-              Navigator.pop(context);
-              context.push(AppRoutes.seedVaultImport);
-            }
-          : null,
       onRecoveryPhraseTap: () {
         Navigator.pop(context);
         context.push(AppRoutes.importWallet);
+      },
+      // Private key, hardware wallet, Seed Vault, watch address and mallow
+      // profile all live on the full list.
+      onMoreOptionsTap: () {
+        Navigator.pop(context);
+        context.push(AppRoutes.importOptions);
       },
     );
   }

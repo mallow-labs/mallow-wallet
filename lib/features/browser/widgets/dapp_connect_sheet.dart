@@ -22,16 +22,27 @@ import 'browser_site_tile.dart';
 /// wallet it was made with, so a different pick cannot approve this one: the
 /// caller removes this route (a rejection) and asks the page to connect again
 /// once the new wallet is active.
+///
+/// [fromApp] is for a request sent as a link, by another app on the device
+/// or a page in another browser. No WebView committed its origin: the sender
+/// reported it. So the sheet shows no padlock beside it and says that nothing
+/// verifies the name, in the sentence every later review repeats
+/// (`unverifiedSenderNotice`).
 Route<bool> dappConnectRoute({
   required BuildContext context,
   required DappConnectionRequest request,
   Uri? iconUrl,
   VoidCallback? onSwitch,
+  bool fromApp = false,
 }) => mallowSheetRoute<bool>(
   context: context,
   isScrollControlled: true,
-  builder: (_) =>
-      _DappConnectSheet(request: request, iconUrl: iconUrl, onSwitch: onSwitch),
+  builder: (_) => _DappConnectSheet(
+    request: request,
+    iconUrl: iconUrl,
+    onSwitch: onSwitch,
+    fromApp: fromApp,
+  ),
 );
 
 class _DappConnectSheet extends StatelessWidget {
@@ -39,11 +50,13 @@ class _DappConnectSheet extends StatelessWidget {
     required this.request,
     required this.iconUrl,
     required this.onSwitch,
+    this.fromApp = false,
   });
 
   final DappConnectionRequest request;
   final Uri? iconUrl;
   final VoidCallback? onSwitch;
+  final bool fromApp;
 
   @override
   Widget build(BuildContext context) {
@@ -108,7 +121,7 @@ class _DappConnectSheet extends StatelessWidget {
             if (request.context.certificateException) ...[
               ReviewIcon(ReviewGlyph.warning, size: 11, color: colors.error),
               const SizedBox(width: 6),
-            ] else if (origin.scheme == 'https') ...[
+            ] else if (origin.scheme == 'https' && !fromApp) ...[
               ReviewIcon(
                 ReviewGlyph.lock,
                 size: 11,
@@ -139,6 +152,13 @@ class _DappConnectSheet extends StatelessWidget {
               letterSpacing: 0,
               color: colors.error,
             ),
+          ),
+        ],
+        if (fromApp) ...[
+          const SizedBox(height: 10),
+          ReviewUnverifiedSenderNotice(
+            key: const Key('connect-app-notice'),
+            host: origin.host,
           ),
         ],
         const SizedBox(height: 22),
@@ -195,7 +215,9 @@ class _DappConnectSheet extends StatelessWidget {
             ],
           ),
         ),
-        const ReviewSectionLabel('This site will be able to'),
+        ReviewSectionLabel(
+          fromApp ? 'This app will be able to' : 'This site will be able to',
+        ),
         for (final (i, permission) in permissions.indexed) ...[
           if (i > 0) const SizedBox(height: 14),
           permission,

@@ -7,7 +7,7 @@ import '../../../core/services/fee_config.dart';
 /// Reads + tx-builders for the rafffle program. Mirrors the webapp's
 /// raffle hooks.
 ///
-/// Every tx-builder goes to the v2 Rust routes (`POST /v2/tx/raffles/*`). The
+/// Every tx-builder goes to the v2 Rust routes (`POST /v3/tx/raffles/*`). The
 /// nodejs `/v1/raffle/*` routes these used to fall back to on a `400` are being
 /// deleted backend-side, so a `400` is now the final answer — surface it rather
 /// than retrying somewhere that no longer exists.
@@ -19,7 +19,7 @@ class RaffleRepository {
   final FeeConfig _feeConfig;
 
   /// Live raffle PDA snapshot — authoritative draw / claim state.
-  /// `GET /v2/raffles/:raffle_key`; null when the raffle account is gone
+  /// `GET /v3/raffles/:raffle_key`; null when the raffle account is gone
   /// (cancelled or fully settled).
   ///
   /// The backend responds with the `{ viewSlot, raffle }` envelope (absent =

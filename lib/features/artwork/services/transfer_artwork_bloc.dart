@@ -203,7 +203,7 @@ FlowKey nftTransferFlowKey({required String mintAccount, String? chain}) {
 ///    the same proven SPL-transfer path the Send flow uses
 ///    (`SolanaRpcService.buildSplTransferTx`).
 ///  * **pNFT / Core / cNFT** — built **server-side** by
-///    `POST /v2/tx/assets/transfer` (mirrors the burn route; auth-rules /
+///    `POST /v3/tx/assets/transfer` (mirrors the burn route; auth-rules /
 ///    mpl-core / Bubblegum are resolved on the backend). The route returns a
 ///    base64 unsigned tx the wallet signs.
 ///
@@ -589,7 +589,7 @@ class TransferArtworkBloc
           requirePreBalance: true,
         );
       } else {
-        final message = await _buildTransferMessage(
+        final (message, holding, destAtaExists) = await _buildTransferMessage(
           sourceAddress: sourceAddress,
           recipient: current.recipient,
           mint: mint,
@@ -599,6 +599,12 @@ class TransferArtworkBloc
           simulate: (inspect) =>
               _rpcService.simulateMessage(message, inspectAccounts: inspect),
           requirePreBalance: true,
+        );
+        _lastLegacySim = (
+          key: '$sourceAddress|${current.recipient}|$mint',
+          holding: holding,
+          destAtaExists: destAtaExists,
+          unitsConsumed: sim.result.success ? sim.result.unitsConsumed : null,
         );
       }
       final netSol = sim.lamportsDelta == null ? null : -sim.lamportsDelta!;
@@ -804,10 +810,16 @@ class TransferArtworkBloc
           mint: mint,
         );
       } else {
+        final sourceAddress = await _walletManager.getAddress();
+        final simKey = '$sourceAddress|$recipient|$mint';
+        final cached = _lastLegacySim?.key == simKey ? _lastLegacySim : null;
         txBase64 = await _rpcService.buildSplTransferTx(
           destination: recipient,
           tokenMint: mint,
           amount: 1,
+          preResolvedHolding: cached?.holding,
+          preResolvedDestAtaExists: cached?.destAtaExists,
+          preSimulatedUnits: cached?.unitsConsumed,
         );
       }
       // An NFT has no cached price, so usdValueOfRaw returns null → the
@@ -829,6 +841,7 @@ class TransferArtworkBloc
 
     switch (result) {
       case ResultSuccess(:final value):
+        _dasApi.evict(mint);
         emit(
           TransferArtworkState.success(
             signature: value,
@@ -957,7 +970,15 @@ class TransferArtworkBloc
   /// .buildSplTransferTx]), but both now resolve the source account and its
   /// owning token program through the same live [findOwnedTokenAccount] read,
   /// so the simulated message can't diverge from what actually executes.
-  Future<Message> _buildTransferMessage({
+  ({
+    String key,
+    OwnedTokenAccount holding,
+    bool destAtaExists,
+    int? unitsConsumed,
+  })?
+  _lastLegacySim;
+
+  Future<(Message, OwnedTokenAccount, bool)> _buildTransferMessage({
     required String sourceAddress,
     required String recipient,
     required String mint,
@@ -991,9 +1012,10 @@ class TransferArtworkBloc
       destinationAta.toBase58(),
       encoding: Encoding.base64,
     );
-    if (destAtaInfo.value == null) {
+    final destAtaExists = destAtaInfo.value != null;
+    if (!destAtaExists) {
       instructions.add(
-        AssociatedTokenAccountInstruction.createAccount(
+        AssociatedTokenAccountInstruction.createAccountIdempotent(
           funder: sourceKey,
           address: destinationAta,
           owner: destinationKey,
@@ -1013,7 +1035,7 @@ class TransferArtworkBloc
       ),
     );
 
-    return Message(instructions: instructions);
+    return (Message(instructions: instructions), holding, destAtaExists);
   }
 
   /// Fetches a base64 unsigned transfer tx from the backend for the non-legacy

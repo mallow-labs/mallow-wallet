@@ -49,6 +49,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.plugins.add(AttestationChannel())
         flutterEngine.plugins.add(CastPlugin())
         flutterEngine.plugins.add(MnemonicVaultChannel())
         flutterEngine.plugins.add(PermissionStatusChannel())

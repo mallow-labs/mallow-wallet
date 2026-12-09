@@ -26,6 +26,8 @@ void main() {
       'stake': ActivityType.stake,
       'unstake': ActivityType.unstake,
       'stake-withdraw': ActivityType.stakeWithdraw,
+      'burn': ActivityType.burn,
+      'edit': ActivityType.edit,
       'unknown': ActivityType.unknown,
     };
 

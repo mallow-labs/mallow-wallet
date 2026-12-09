@@ -112,7 +112,7 @@ void main() {
       final dio = _dioWith(adapter);
       final inFlight = [
         dio.get<dynamic>('https://api.example.com/v2/portfolio'),
-        dio.get<dynamic>('https://api.example.com/v2/offers/inbox'),
+        dio.get<dynamic>('https://api.example.com/v3/offers/inbox'),
         dio.get<dynamic>('https://api.example.com/v2/activity'),
         dio.get<dynamic>('https://api.example.com/v2/home'),
       ];

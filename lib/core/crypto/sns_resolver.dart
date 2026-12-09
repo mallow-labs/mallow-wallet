@@ -69,12 +69,11 @@ class SnsAccountKeys {
 
 /// Resolves SNS (Solana Name Service) domains to Solana addresses.
 ///
-/// SNS names are `.sns`. They were `.sol` until SNS handed that suffix to a
-/// separate registry; holders at the hand-over got the matching new `.sol`, but
-/// the two are independent from then on. `.sol` input is still read from the
-/// SNS registry — the same label as `.sns` — and [isLegacySolDomain] lets the
-/// UI say so, because the new registry's `alice.sol` can belong to someone
-/// other than the owner of `alice.sns`.
+/// SNS names are `.sns`. They were `.sol` until SNS handed that suffix to the
+/// Solana Record Service (`SrsResolver`); holders at the hand-over got the
+/// matching new `.sol`, but the two are independent from then on, so this
+/// resolver accepts `.sns` only. Reading a `.sol` input here would pay the
+/// owner of `alice.sns`, who need not own `alice.sol`.
 ///
 /// Reads the registry straight off mainnet through the mallow RPC proxy —
 /// there is no third-party resolution API in the path. (The Bonfida
@@ -144,36 +143,30 @@ class SnsResolver {
   );
 
   static const _snsSuffix = '.sns';
-  static const _legacySolSuffix = '.sol';
+  static const _cacheTtl = Duration(minutes: 5);
+  static const _maxCacheEntries = 64;
+  static final Map<String, ({String address, DateTime fetchedAt})> _cache = {};
 
-  /// Check if an input looks like an SNS domain: `.sns`, or a legacy `.sol`.
-  static bool isSnsDomain(String input) =>
-      _hasSuffix(input, _snsSuffix) || isLegacySolDomain(input);
-
-  /// Check if an input is a `.sol` name, which resolves as its `.sns` twin.
-  static bool isLegacySolDomain(String input) =>
-      _hasSuffix(input, _legacySolSuffix);
-
-  /// The `.sns` name a legacy `.sol` [input] is read as: `alice.sol` →
-  /// `alice.sns`.
-  static String snsNameFor(String input) {
+  /// Check if an input looks like an SNS domain.
+  static bool isSnsDomain(String input) {
     final trimmed = input.trim().toLowerCase();
-    return isLegacySolDomain(trimmed)
-        ? '${trimmed.substring(0, trimmed.length - _legacySolSuffix.length)}'
-              '$_snsSuffix'
-        : trimmed;
+    return trimmed.endsWith(_snsSuffix) && trimmed.length > _snsSuffix.length;
   }
 
-  static bool _hasSuffix(String input, String suffix) {
-    final trimmed = input.trim().toLowerCase();
-    return trimmed.endsWith(suffix) && trimmed.length > suffix.length;
-  }
-
-  /// Resolve a `.sns` (or legacy `.sol`) domain to a Solana address.
+  /// Resolve a `.sns` domain to a Solana address.
   ///
   /// Returns the address, or null if the domain does not exist or cannot be
   /// resolved safely.
-  static Future<String?> resolve(String domain) async {
+  ///
+  /// [fresh] skips the cache: the read a send makes just before it signs.
+  static Future<String?> resolve(String domain, {bool fresh = false}) async {
+    final key = domain.trim().toLowerCase();
+    final cached = _cache[key];
+    if (!fresh &&
+        cached != null &&
+        DateTime.now().difference(cached.fetchedAt) < _cacheTtl) {
+      return cached.address;
+    }
     try {
       final keys = await deriveAccountKeys(domain);
       if (keys == null) return null;
@@ -194,11 +187,21 @@ class SnsResolver {
         registry: _binaryData(values[3]),
       );
 
-      return switch (resolution) {
+      final resolved = switch (resolution) {
         SnsResolvedAddress(:final address) => address,
         SnsTokenizedDomain(:final nftMint) => await _nftHolder(nftMint),
         SnsUnresolvable() => null,
       };
+      // Only a direct record is cached. A miss may be a name registered a
+      // moment later, and a tokenized name follows whoever holds its token,
+      // which can change between two reads: both are read fresh every time.
+      if (resolved != null && resolution is SnsResolvedAddress) {
+        if (_cache.length >= _maxCacheEntries) {
+          _cache.remove(_cache.keys.first);
+        }
+        _cache[key] = (address: resolved, fetchedAt: DateTime.now());
+      }
+      return resolved;
     } catch (e) {
       AppLogger.warn('SnsResolver', 'Failed to resolve $domain: $e');
       return null;
@@ -206,14 +209,13 @@ class SnsResolver {
   }
 
   /// Derive the accounts resolution reads for [domain]. Returns null when the
-  /// domain is malformed (empty label, or nested deeper than one subdomain).
+  /// domain is not a `.sns` name or is malformed (empty label, or nested
+  /// deeper than one subdomain).
   @visibleForTesting
   static Future<SnsAccountKeys?> deriveAccountKeys(String domain) async {
     final trimmed = domain.trim().toLowerCase();
-    final name =
-        trimmed.endsWith(_snsSuffix) || trimmed.endsWith(_legacySolSuffix)
-        ? trimmed.substring(0, trimmed.length - _snsSuffix.length)
-        : trimmed;
+    if (!trimmed.endsWith(_snsSuffix)) return null;
+    final name = trimmed.substring(0, trimmed.length - _snsSuffix.length);
 
     final labels = name.split('.');
     if (labels.length > 2 || labels.any((label) => label.isEmpty)) return null;

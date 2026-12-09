@@ -62,14 +62,56 @@ class AuthStateNotifier extends ChangeNotifier {
   Future<void> initialize() async {
     // Check DB for wallets, then fallback to legacy storage check
     final hasWallets = await _db.hasAnyWallets();
-    _hasWallet = hasWallets || await _walletManager.hasWallet();
-    final onboardingCompleted = await _storage.loadOnboardingCompleted();
-    _hasCompletedOnboarding = _hasWallet && onboardingCompleted;
+    if (hasWallets) {
+      _hasWallet = true;
+      _hasStaleKeychain = false;
+      // Read onboarding completion and the recovery graph concurrently.
+      // Only an absent graph is backfilled, never an unreadable one: a read
+      // error leaves `graph` null and skips both backfill and dormant restore
+      // rather than stranding an install whose DB opened cleanly.
+      var graphReadFailed = false;
+      final results = await Future.wait<Object?>([
+        _storage.loadOnboardingCompleted(),
+        () async {
+          try {
+            return await _storage.loadAccountGraph();
+          } catch (e) {
+            graphReadFailed = true;
+            debugPrint('[AuthStateNotifier] graph backfill check failed: $e');
+            return null;
+          }
+        }(),
+      ]);
+      final onboardingCompleted = results[0] as bool;
+      final graph = results[1] as String?;
+      _hasCompletedOnboarding = onboardingCompleted;
+
+      if (!graphReadFailed) {
+        if (graph == null || graph.isEmpty) {
+          try {
+            await _walletRepo.syncWalletGraph();
+          } catch (e) {
+            debugPrint('[AuthStateNotifier] graph backfill check failed: $e');
+          }
+        } else {
+          await _restoreDormantOnce(graph);
+        }
+      }
+      return;
+    }
+
+    final results = await Future.wait<bool>([
+      _walletManager.hasWallet(),
+      _storage.loadOnboardingCompleted(),
+      _storage.hasWallet(),
+    ]);
+    _hasWallet = results[0];
+    _hasCompletedOnboarding = _hasWallet && results[1];
 
     // Detect iOS Keychain/DB mismatch: Keychain thinks a wallet exists but
     // DB is empty. This happens after uninstall+reinstall on iOS (Keychain
     // persists, DB doesn't).
-    if (!hasWallets && await _storage.hasWallet()) {
+    if (results[2]) {
       // Check for wallet graph first (full recovery). The read throws rather
       // than answering "absent" when the keystore cannot be seen; that fails
       // the launch onto the boot error screen, whose Retry re-runs this — the
@@ -99,34 +141,6 @@ class AuthStateNotifier extends ChangeNotifier {
       }
     } else {
       _hasStaleKeychain = false;
-
-      // Eager backfill: if DB has wallets but no graph in Keychain yet,
-      // sync it now so existing users get recovery support on next reinstall.
-      //
-      // Only an absent graph is backfilled, never an unreadable one: the read
-      // throws when the keystore cannot be seen, and "unknown" is not "none".
-      // Skipping the backfill for this launch costs nothing — the next wallet
-      // mutation syncs the graph anyway — while failing the launch here would
-      // strand an install whose database already opened successfully.
-      if (hasWallets) {
-        String? graph;
-        try {
-          graph = await _storage.loadAccountGraph();
-          if (graph == null || graph.isEmpty) {
-            await _walletRepo.syncWalletGraph();
-          }
-        } catch (e) {
-          debugPrint('[AuthStateNotifier] graph backfill check failed: $e');
-        }
-        // The restore reads the same blob, so it is handed this one rather
-        // than repeating the read and its protected-data probe. A read that
-        // threw leaves `graph` null — "unknown", not "none" — and handing that
-        // over as an absent graph would have it conclude nothing is dormant;
-        // an absent graph has nothing dormant in it either. Both skip.
-        if (graph != null && graph.isNotEmpty) {
-          await _restoreDormantOnce(graph);
-        }
-      }
     }
   }
 

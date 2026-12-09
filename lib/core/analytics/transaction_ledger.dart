@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../di.dart';
 import '../../shared/utils/chain.dart';
 import '../config/remote_config.dart';
+import '../services/app_review_service.dart';
 import 'analytics_events.dart';
 import 'analytics_service.dart';
 
@@ -27,8 +28,14 @@ import 'analytics_service.dart';
 /// [network] overrides the build's network for a transaction sent to another
 /// cluster — a website on devnet in a mainnet build.
 ///
-/// Fire-and-forget: never throws, never blocks the caller, and no-ops when
-/// analytics is unregistered, uninitialized or opted out.
+/// A [TxConfirmation.confirmed] transaction is also handed to
+/// `AppReviewService`, which asks for a rating after the first one. That is
+/// here because this is the one call every transaction the wallet watched
+/// succeed passes through, and it runs above the analytics gates: a user who
+/// opted out of analytics has still completed a transaction.
+///
+/// Fire-and-forget: never throws, never blocks the caller, and the analytics
+/// event no-ops when analytics is unregistered, uninitialized or opted out.
 void recordSubmittedTransaction({
   required Chain chain,
   required AppFlow? flow,
@@ -39,6 +46,7 @@ void recordSubmittedTransaction({
   String? replacement,
 }) {
   if (signature.isEmpty) return;
+  if (confirmation == TxConfirmation.confirmed) notifyTransactionSucceeded();
   final AnalyticsService analytics;
   try {
     if (!sl.isRegistered<AnalyticsService>()) return;

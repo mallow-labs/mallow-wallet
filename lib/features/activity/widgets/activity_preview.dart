@@ -181,6 +181,7 @@ class ActivityPreview extends StatelessWidget {
                         imageUrl: imageUrl,
                         logicalSize: 300,
                         fit: BoxFit.contain,
+                        cdnFit: 'inside',
                         placeholderBuilder: (_) => const SizedBox.shrink(),
                         errorBuilder: (_) => fallback(),
                       ),

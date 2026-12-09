@@ -123,6 +123,30 @@ final class ArtworkMagicEdenBuyAction extends ArtworkActionState {
   final ArtworkBuyBlock? block;
 }
 
+/// Buys the card through a fresh quote from Collector Crypt's marketplace.
+final class ArtworkCollectorCryptBuyAction extends ArtworkActionState {
+  const ArtworkCollectorCryptBuyAction({this.block});
+  final ArtworkBuyBlock? block;
+}
+
+/// Owner viewing their own listing on Collector Crypt's marketplace. The
+/// card is still in their wallet; the only action here is to cancel.
+final class ArtworkCollectorCryptOwnerAction extends ArtworkActionState {
+  const ArtworkCollectorCryptOwnerAction();
+}
+
+/// Buys the asset through a fresh quote from Tensor's marketplace.
+final class ArtworkTensorBuyAction extends ArtworkActionState {
+  const ArtworkTensorBuyAction({this.block});
+  final ArtworkBuyBlock? block;
+}
+
+/// Owner viewing their own listing on Tensor's marketplace. The asset is in
+/// Tensor's escrow; the only action here is to cancel, which returns it.
+final class ArtworkTensorOwnerAction extends ArtworkActionState {
+  const ArtworkTensorOwnerAction();
+}
+
 /// Edition buy sheet — viewer × buyNow × (limitedEdition ∨ openEdition).
 final class ArtworkBuyEditionAction extends ArtworkActionState {
   const ArtworkBuyEditionAction({this.block});
@@ -236,6 +260,36 @@ final class ArtworkExternalLinkAction extends ArtworkActionState {
   final ListingType listingType;
 }
 
+/// The artwork is listed on a marketplace this build does not know
+/// ([MarketSource.unrecognized]). Nothing can be signed for it here, and the
+/// sheet says why instead of leaving the action area empty.
+final class ArtworkUnsupportedMarketplaceAction extends ArtworkActionState {
+  const ArtworkUnsupportedMarketplaceAction({
+    required this.owner,
+    required this.message,
+  });
+
+  /// The connected session owns the artwork: the copy is about managing the
+  /// listing, not buying it.
+  final bool owner;
+
+  /// The line the sheet shows ([unsupportedMarketplaceMessage]).
+  final String message;
+}
+
+/// The line shown for [ArtworkUnsupportedMarketplaceAction]. It names no
+/// marketplace, because the app does not know which one it is. A store build
+/// that hides commerce does not mention buying.
+String unsupportedMarketplaceMessage({
+  required bool owner,
+  required bool commerce,
+}) {
+  const listed =
+      'Listed on a marketplace this version of the app does not support.';
+  if (owner) return '$listed Update the app to manage this listing.';
+  return commerce ? '$listed Update the app to buy it.' : listed;
+}
+
 /// No persistent sheet — the screen restores its full content area.
 final class ArtworkNoAction extends ArtworkActionState {
   const ArtworkNoAction();
@@ -293,6 +347,8 @@ ArtworkActionState resolveArtworkActionState({
 ) => switch (state) {
   ArtworkBuyAction() ||
   ArtworkMagicEdenBuyAction() ||
+  ArtworkCollectorCryptBuyAction() ||
+  ArtworkTensorBuyAction() ||
   ArtworkBuyEditionAction() => (verb: 'buy', commerce: true),
   ArtworkUnlistedViewerAction() => (verb: 'make an offer', commerce: true),
   ArtworkAuctionBidAction() => (verb: 'place a bid', commerce: true),
@@ -302,7 +358,9 @@ ArtworkActionState resolveArtworkActionState({
     AuctionEndedRole.winner => (verb: 'claim this artwork', commerce: false),
     AuctionEndedRole.observer => (verb: 'make an offer', commerce: true),
   },
-  ArtworkOwnerListedAction() => (verb: 'manage this listing', commerce: false),
+  ArtworkOwnerListedAction() ||
+  ArtworkCollectorCryptOwnerAction() ||
+  ArtworkTensorOwnerAction() => (verb: 'manage this listing', commerce: false),
   ArtworkOwnerUnlistedAction(:final canList) =>
     canList
         ? (verb: 'list this artwork', commerce: true)
@@ -316,6 +374,7 @@ ArtworkActionState resolveArtworkActionState({
   ArtworkOpenSeaBuyAction() ||
   ArtworkAuctionRefundedAction() ||
   ArtworkExternalLinkAction() ||
+  ArtworkUnsupportedMarketplaceAction() ||
   ArtworkImportWalletAction() ||
   ArtworkNoAction() => null,
 };
@@ -392,6 +451,28 @@ ArtworkActionState _resolveArtworkActionState({
     return const ArtworkNoAction();
   }
 
+  // A listing on a marketplace this build does not know, on any chain. None
+  // of the builders below can act on it, and treating it as a Mallow listing
+  // would offer sheets that can only fail. An unlisted artwork falls through:
+  // where it was last sold does not stop its owner listing it here.
+  if (listingType != ListingType.unlisted &&
+      artwork.lastSource == MarketSource.unrecognized) {
+    final relationship = artworkRelationshipOf(
+      currentAddress: currentAddress ?? '',
+      sessionAddresses: sessionAddresses,
+      artwork: artwork,
+      creatorLinkedAddresses: creatorLinkedAddresses,
+    );
+    final owner = relationship == ArtworkRelationship.owner;
+    return ArtworkUnsupportedMarketplaceAction(
+      owner: owner,
+      message: unsupportedMarketplaceMessage(
+        owner: owner,
+        commerce: showNftCommerce,
+      ),
+    );
+  }
+
   // OpenSea settles on Ethereum; all remaining marketplace builders below
   // are Solana-only. Cross-chain transfer stays in the artwork menu.
   if (artwork.chain == 'ethereum' &&
@@ -425,8 +506,13 @@ ArtworkActionState _resolveArtworkActionState({
     return const ArtworkNoAction();
   }
 
-  if (listingType == ListingType.buyNow &&
-      artwork.lastSource == MarketSource.magicEden) {
+  // Magic Eden, Collector Crypt and Tensor listings are each bought through
+  // their own quote and transaction builder, never the Mallow one.
+  final quotedVenue =
+      artwork.lastSource == MarketSource.magicEden ||
+      artwork.lastSource == MarketSource.collectorCrypt ||
+      artwork.lastSource == MarketSource.tensor;
+  if (listingType == ListingType.buyNow && quotedVenue) {
     final relationship = artworkRelationshipOf(
       currentAddress: currentAddress ?? '',
       sessionAddresses: sessionAddresses,
@@ -434,7 +520,14 @@ ArtworkActionState _resolveArtworkActionState({
       creatorLinkedAddresses: creatorLinkedAddresses,
     );
     if (relationship == ArtworkRelationship.owner) {
-      return const ArtworkNoAction();
+      // A Magic Eden listing is delisted on Magic Eden. A Collector Crypt
+      // listing leaves the card with its owner, and a Tensor listing holds it
+      // in escrow under the seller's name; both can be cancelled from here.
+      return switch (artwork.lastSource) {
+        MarketSource.collectorCrypt => const ArtworkCollectorCryptOwnerAction(),
+        MarketSource.tensor => const ArtworkTensorOwnerAction(),
+        _ => const ArtworkNoAction(),
+      };
     }
     if (currentAddress == null) {
       return ArtworkConnectWalletAction(
@@ -442,9 +535,14 @@ ArtworkActionState _resolveArtworkActionState({
       );
     }
     // The purchase review resolves its own currency and exact amounts.
-    return ArtworkMagicEdenBuyAction(
-      block: _buyBlock(artwork, clock, TokenMetadataStatus.resolved),
-    );
+    final block = _buyBlock(artwork, clock, TokenMetadataStatus.resolved);
+    return switch (artwork.lastSource) {
+      MarketSource.collectorCrypt => ArtworkCollectorCryptBuyAction(
+        block: block,
+      ),
+      MarketSource.tensor => ArtworkTensorBuyAction(block: block),
+      _ => ArtworkMagicEdenBuyAction(block: block),
+    };
   }
 
   // The remaining actions target Mallow programs and cannot manage external

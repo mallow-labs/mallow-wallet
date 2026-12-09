@@ -760,7 +760,11 @@ class FixedPriceBloc extends Bloc<FixedPriceEvent, FixedPriceState> {
         }
         return kExternalSigningLabel;
       },
-      toSuccess: (_) => const FixedPriceSuccessData(),
+      toSuccess: (_) {
+        final mint = state.selectedArtwork?.mintAccount;
+        if (mint != null) _dasApi.evict(mint);
+        return const FixedPriceSuccessData();
+      },
       isClosed: () => isClosed,
       onIndexedAck: (sig, ok) =>
           add(FixedPriceEvent.indexedAck(signature: sig, ok: ok)),

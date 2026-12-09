@@ -565,7 +565,7 @@ sealed class ArtworkEvent with _$ArtworkEvent {
   }) = ArtworkOptimisticRelinquishOwnership;
 
   /// Overlay live on-chain auction state (from the `/v2/ws/accounts` push or a
-  /// `GET /v2/auctions/:mint` snapshot) onto the indexed [AuctionMetadata].
+  /// `GET /v3/auctions/:mint` snapshot) onto the indexed [AuctionMetadata].
   /// On-chain wins, so the highest bid / bidder / countdown reflect the chain
   /// the instant a bid lands — without waiting for the byMint indexer cycle.
   /// [bidCount] is only set by the snapshot (the raw account doesn't carry it).
@@ -1169,7 +1169,7 @@ class ArtworkBloc extends Bloc<ArtworkEvent, ArtworkState> {
   // state on top of it (on-chain wins), fed by two sources:
   //   1. `/v2/ws/accounts` pushes — the listener writes the decoded account the
   //      instant it changes, covering this user's bid AND other bidders'.
-  //   2. a `GET /v2/auctions/:mint` snapshot primed on each load/refresh — an
+  //   2. a `GET /v3/auctions/:mint` snapshot primed on each load/refresh — an
   //      RPC-backed read that also carries `bidCount`, as a deterministic
   //      backstop independent of the indexer or the listener fan-out.
   // This mirrors the reference web client's `resolvedNftRender` overlay, but consumes the
@@ -1681,8 +1681,10 @@ class ArtworkBloc extends Bloc<ArtworkEvent, ArtworkState> {
     // land on top. Subscriptions are still opened below (epoch-independent).
     final epoch = _reconcileEpoch;
 
-    final listingRead = await _marketAccounts.readListing(mint);
-    final auctionRead = await _marketAccounts.readAuctionConfig(mint);
+    final (listingRead, auctionRead) = await (
+      _marketAccounts.readListing(mint),
+      _marketAccounts.readAuctionConfig(mint),
+    ).wait;
     if (isClosed || _currentMintAccount != mint) return;
 
     // Subscribe to the derived PDAs regardless of epoch — watching the right

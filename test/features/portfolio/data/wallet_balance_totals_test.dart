@@ -188,5 +188,8 @@ class _EmptyTezosService implements TezosTokenService {
   Future<List<TokenBalance>> getCachedBalances(String address) async => [];
 
   @override
+  Future<DateTime?> getCacheTimestamp(String address) async => null;
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

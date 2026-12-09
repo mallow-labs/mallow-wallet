@@ -805,7 +805,11 @@ class AuctionBloc extends Bloc<AuctionEvent, AuctionState> {
         }
         return kExternalSigningLabel;
       },
-      toSuccess: (_) => const AuctionSuccessData(),
+      toSuccess: (_) {
+        final mint = state.selectedArtwork?.mintAccount;
+        if (mint != null) _dasApi.evict(mint);
+        return const AuctionSuccessData();
+      },
       isClosed: () => isClosed,
       onIndexedAck: (sig, ok) =>
           add(AuctionEvent.indexedAck(signature: sig, ok: ok)),

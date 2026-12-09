@@ -38,12 +38,9 @@ class _ListingReviewArtworkHeaderState
     extends State<ListingReviewArtworkHeader> {
   static const _containerAspect = 185.95 / 104.45;
 
-  /// CDN bucket the aspect probe reads, doubling as its decode cap — the probe
-  /// only needs the source's proportions, never its pixels.
-  static const int _probeBucket = 600;
-
   double? _imageAspect;
   ImageStream? _stream;
+  String? _resolvedUrl;
   late final ImageStreamListener _listener;
 
   @override
@@ -55,6 +52,11 @@ class _ListingReviewArtworkHeaderState
       if (_imageAspect == ratio) return;
       setState(() => _imageAspect = ratio);
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
     _resolveImage();
   }
 
@@ -63,6 +65,7 @@ class _ListingReviewArtworkHeaderState
     super.didUpdateWidget(oldWidget);
     if (oldWidget.imageUrl != widget.imageUrl) {
       _imageAspect = null;
+      _resolvedUrl = null;
       _resolveImage();
     }
   }
@@ -73,20 +76,40 @@ class _ListingReviewArtworkHeaderState
     super.dispose();
   }
 
+  double _logicalSize(BuildContext context) =>
+      (MediaQuery.sizeOf(context).width - MallowTheme.spacing20 * 4).clamp(
+        1.0,
+        double.infinity,
+      );
+
   void _resolveImage() {
+    if (widget.imageUrl.isEmpty) {
+      _stream?.removeListener(_listener);
+      _stream = null;
+      _resolvedUrl = null;
+      return;
+    }
+    final logicalSize = _logicalSize(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    // Match the exact CDN bucket + decode cap that MallowNetworkImage uses
+    // below so the probe and rendered image share one network fetch and one
+    // decoded cache entry instead of fetching two different CDN buckets.
+    final url = MallowImage.cdnUrl(
+      widget.imageUrl,
+      logicalPx: logicalSize,
+      dpr: dpr,
+      fit: 'inside',
+    );
+    if (url == _resolvedUrl && _stream != null) return;
+    _resolvedUrl = url;
     _stream?.removeListener(_listener);
-    _stream = null;
-    if (widget.imageUrl.isEmpty) return;
+    final cap = (logicalSize * dpr).ceil().clamp(1, 4096);
     final provider = ResizeImage(
       CachedNetworkImageProvider(
-        MallowImage.cdnUrlForSize(
-          widget.imageUrl,
-          cdnSize: _probeBucket,
-          fit: 'inside',
-        ),
+        url,
         cacheManager: MallowImageCacheManager.instance,
       ),
-      width: _probeBucket,
+      width: cap,
     );
     _stream = provider.resolve(const ImageConfiguration())
       ..addListener(_listener);
@@ -126,9 +149,7 @@ class _ListingReviewArtworkHeaderState
                             ),
                             child: MallowNetworkImage(
                               imageUrl: widget.imageUrl,
-                              logicalSize:
-                                  MediaQuery.sizeOf(context).width -
-                                  MallowTheme.spacing20 * 4,
+                              logicalSize: _logicalSize(context),
                               cdnFit: 'inside',
                             ),
                           ),

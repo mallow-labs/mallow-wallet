@@ -31,7 +31,9 @@ class StakeStatusSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return BlocProvider(
-      create: (_) => sl<StakingBloc>()..add(const StakingEvent.loadData()),
+      create: (_) => sl<StakingBloc>()
+        ..passivePortfolioMode = true
+        ..add(const StakingEvent.loadData()),
       child: BlocListener<TokenBalanceBloc, TokenBalanceState>(
         // Balances settling is this section's refresh signal: pull-to-refresh
         // dispatches it, and so does a successful stake/unstake/claim in the

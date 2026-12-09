@@ -6,10 +6,9 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart'
 import '../../core/observability/app_logger.dart';
 import '../../core/utils/image_fallback.dart';
 import '../../core/utils/mallow_image.dart';
-import '../theme/mallow_theme.dart';
+import 'image_fallback_logo.dart';
 import 'loading_indicator.dart';
 import 'mallow_image_cache_manager.dart';
-import 'mallow_svg_icon.dart';
 
 /// Cached network image with a hard decode-size cap.
 ///
@@ -46,6 +45,7 @@ class MallowNetworkImage extends StatefulWidget {
     required this.logicalSize,
     super.key,
     this.fit = BoxFit.cover,
+    this.alignment = Alignment.center,
     this.cdnFit = 'cover',
     this.cdnUrlOverride,
     this.width,
@@ -56,6 +56,7 @@ class MallowNetworkImage extends StatefulWidget {
     this.errorBuilder,
     this.semanticLabel,
     this.cacheManager,
+    this.enableFallback = true,
   });
 
   final String imageUrl;
@@ -65,6 +66,7 @@ class MallowNetworkImage extends StatefulWidget {
   final double logicalSize;
 
   final BoxFit fit;
+  final Alignment alignment;
   final String cdnFit;
 
   /// Pre-resolved CDN URL to fetch verbatim, bypassing [MallowImage.cdnUrl]
@@ -77,14 +79,17 @@ class MallowNetworkImage extends StatefulWidget {
   final double? width;
   final double? height;
   final BorderRadius? borderRadius;
+
+  /// Smallest width of the mallow mark the default error widget shows; the
+  /// mark otherwise scales with [logicalSize]. See [ImageFallbackLogo].
   final double errorIconSize;
 
   /// Optional override for the placeholder shown while loading. When null,
   /// renders a divider-coloured box at [width] × [height].
   final WidgetBuilder? placeholderBuilder;
 
-  /// Optional override for the error widget. When null, renders a
-  /// divider-coloured box with an `image_not_supported` icon.
+  /// Optional override for the error widget. When null, renders
+  /// [ImageFallbackLogo]: a divider-coloured box with a faded mallow mark.
   final WidgetBuilder? errorBuilder;
 
   /// Screen-reader description of the image. When null the image is treated as
@@ -97,6 +102,18 @@ class MallowNetworkImage extends StatefulWidget {
   /// be erasable on their own, such as
   /// [MallowImageCacheManager.browserSiteIcons].
   final BaseCacheManager? cacheManager;
+
+  /// Whether a failed load probes the image CDN and retries on the asset's own
+  /// gateway. Callers that already pass a direct gateway URL in
+  /// [cdnUrlOverride] can set this false to avoid a 1-frame placeholder flash
+  /// when decoding that gateway response fails.
+  final bool enableFallback;
+
+  /// Asks why a CDN load failed and where to retry. Tests replace it; restore
+  /// [ImageFallback.directUrlFor] in `tearDown`.
+  @visibleForTesting
+  static Future<String?> Function(String rawUrl, {required String failedUrl})
+  probe = ImageFallback.directUrlFor;
 
   @override
   State<MallowNetworkImage> createState() => _MallowNetworkImageState();
@@ -112,33 +129,54 @@ class _MallowNetworkImageState extends State<MallowNetworkImage> {
   /// True once the probe has run for the current asset. Set *before* the probe
   /// resolves so a rebuild storm can't fire several, and left set afterwards so
   /// a failure on the fallback URL falls through to the error widget rather than
-  /// looping: exactly one retry, then the placeholder.
+  /// looping: exactly one retry, then the error widget.
   bool _fallbackAttempted = false;
+
+  /// True while the probe is out. The placeholder stays up meanwhile: showing
+  /// the error widget and then swapping back to a placeholder for the retry
+  /// reads as a flicker, and most probes end in a retry or a quick verdict.
+  bool _probing = false;
+
+  /// Bumped whenever the image changes, so a probe that comes back for an image
+  /// no longer shown is dropped.
+  int _generation = 0;
 
   @override
   void didUpdateWidget(MallowNetworkImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.imageUrl != widget.imageUrl ||
-        oldWidget.cdnUrlOverride != widget.cdnUrlOverride) {
+        oldWidget.cdnUrlOverride != widget.cdnUrlOverride ||
+        oldWidget.enableFallback != widget.enableFallback) {
       _fallbackUrl = null;
       _fallbackAttempted = false;
+      _probing = false;
+      _generation++;
     }
   }
 
   Future<void> _tryFallback(String failedUrl) async {
     if (_fallbackAttempted) return;
     _fallbackAttempted = true;
-    final direct = await ImageFallback.directUrlFor(
-      widget.imageUrl,
-      failedUrl: failedUrl,
-    );
-    // A 4xx verdict (or a healthy CDN) returns null — keep the error widget.
-    if (direct == null) {
-      AppLogger.debug(_tag, 'giving up on ${widget.imageUrl} → placeholder');
-      return;
+    _probing = true;
+    final generation = _generation;
+    final source = widget.imageUrl;
+    String? direct;
+    try {
+      direct = await MallowNetworkImage.probe(source, failedUrl: failedUrl);
+    } catch (_) {
+      direct = null;
     }
-    if (!mounted) return;
-    setState(() => _fallbackUrl = direct);
+    // The widget may have moved on to another image while the probe was out;
+    // its verdict is about the old one.
+    if (!mounted || generation != _generation) return;
+    // A 4xx verdict (or a healthy CDN) returns null — show the error widget.
+    if (direct == null) {
+      AppLogger.debug(_tag, 'giving up on $source → error widget');
+    }
+    setState(() {
+      _probing = false;
+      _fallbackUrl = direct;
+    });
   }
 
   @override
@@ -181,6 +219,7 @@ class _MallowNetworkImageState extends State<MallowNetworkImage> {
       width: widget.width,
       height: widget.height,
       fit: widget.fit,
+      alignment: widget.alignment,
       memCacheWidth: cap,
       // CachedNetworkImage's 500 ms default fade makes a freshly-loaded tile
       // feel slow to appear even once its bytes have landed; a short fade keeps
@@ -203,9 +242,15 @@ class _MallowNetworkImageState extends State<MallowNetworkImage> {
         );
         // Ask the CDN what went wrong; if it's the service (unreachable/5xx)
         // this swaps in the asset's own gateway and the image reloads. The
-        // error widget below is what the user sees meanwhile, and permanently
-        // if the fallback is refused or itself fails.
-        _tryFallback(failedUrl);
+        // placeholder stays up while the probe is out; the error widget shows
+        // once the fallback is refused or itself fails.
+        if (widget.enableFallback) {
+          _tryFallback(failedUrl);
+          if (_probing) {
+            return widget.placeholderBuilder?.call(ctx) ??
+                _defaultPlaceholder(ctx);
+          }
+        }
         return widget.errorBuilder?.call(ctx) ?? _defaultError(ctx);
       },
     );
@@ -216,17 +261,11 @@ class _MallowNetworkImageState extends State<MallowNetworkImage> {
   }
 
   Widget _defaultError(BuildContext context) {
-    return Container(
+    return ImageFallbackLogo(
+      logicalSize: widget.logicalSize,
       width: widget.width,
       height: widget.height,
-      color: context.mallowColors.divider,
-      alignment: Alignment.center,
-      child: MallowSvgIcon(
-        'assets/icons/image_off.svg',
-        width: widget.errorIconSize,
-        height: widget.errorIconSize,
-        color: context.mallowColors.textTertiary,
-      ),
+      minLogoSize: widget.errorIconSize,
     );
   }
 }

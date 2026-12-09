@@ -95,6 +95,13 @@ sealed class User with _$User {
     /// Disabled chains
     @Default([]) List<String> disabledChains,
 
+    /// Whether the profile is included in the paid mallow API, where the user
+    /// earns half of each call that returns it. Owner-only: carried by the
+    /// privileged render (login, `/v0/currentUser`, the `/v1/user/*`
+    /// mutations). On by default, so a payload without it — a public render,
+    /// or an older backend — reads as true.
+    @Default(true) bool apiDistribution,
+
     /// Pending wallet approvals
     @Default([]) List<dynamic> pendingWalletApprovals,
   }) = _User;

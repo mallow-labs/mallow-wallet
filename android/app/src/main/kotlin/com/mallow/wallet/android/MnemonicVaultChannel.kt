@@ -3,6 +3,8 @@ package com.mallow.wallet.android
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -13,6 +15,8 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import java.security.KeyStore
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -57,21 +61,42 @@ class MnemonicVaultChannel : FlutterPlugin, MethodCallHandler {
 
     private lateinit var channel: MethodChannel
     private lateinit var appContext: Context
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var executor: ExecutorService = Executors.newSingleThreadExecutor()
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         appContext = binding.applicationContext
+        if (executor.isShutdown) {
+            executor = Executors.newSingleThreadExecutor()
+        }
         channel = MethodChannel(binding.binaryMessenger, CHANNEL_NAME)
         channel.setMethodCallHandler(this)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        executor.shutdown()
+    }
+
+    private fun mainThreadResult(result: Result): Result = object : Result {
+        override fun success(value: Any?) {
+            mainHandler.post { result.success(value) }
+        }
+
+        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+            mainHandler.post { result.error(errorCode, errorMessage, errorDetails) }
+        }
+
+        override fun notImplemented() {
+            mainHandler.post { result.notImplemented() }
+        }
     }
 
     override fun onMethodCall(call: MethodCall, result: Result) {
         // Enumeration takes no key: it lists every secret in the store.
         if (call.method == "listKeys") {
-            vaultListKeys(result)
+            val reply = mainThreadResult(result)
+            executor.execute { vaultListKeys(reply) }
             return
         }
         val key = call.argument<String>("key")
@@ -86,10 +111,17 @@ class MnemonicVaultChannel : FlutterPlugin, MethodCallHandler {
                     result.error("invalid_args", "Missing value", null)
                     return
                 }
-                vaultWrite(key, value, result)
+                val reply = mainThreadResult(result)
+                executor.execute { vaultWrite(key, value, reply) }
             }
-            "read" -> vaultRead(key, result)
-            "delete" -> vaultDelete(key, result)
+            "read" -> {
+                val reply = mainThreadResult(result)
+                executor.execute { vaultRead(key, reply) }
+            }
+            "delete" -> {
+                val reply = mainThreadResult(result)
+                executor.execute { vaultDelete(key, reply) }
+            }
             else -> result.notImplemented()
         }
     }

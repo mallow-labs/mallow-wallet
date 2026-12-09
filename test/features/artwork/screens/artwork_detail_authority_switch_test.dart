@@ -728,6 +728,71 @@ void main() {
     },
   );
 
+  // A Collector Crypt listing is cancelled through that marketplace's own
+  // builder, never the Mallow one, with the same signer re-point.
+  testWidgets(
+    'cancelling a Collector Crypt listing re-points to the owning session '
+    'wallet and dispatches the Collector Crypt cancel',
+    (tester) async {
+      arrange(
+        ownerListed().copyWith(
+          lastSource: MarketSource.collectorCrypt,
+          price: 15000000.0,
+          currency: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+        ),
+      );
+      await pumpScreen(tester);
+      expect(find.text('Listed on Collector Crypt'), findsOneWidget);
+      expect(find.text('Update listing'), findsNothing);
+
+      await tester.tap(find.text('Cancel listing'));
+      await pumpAction(tester);
+
+      expect(switches, [holderAddress]);
+      final cancel = dispatched.singleWhere(
+        (d) => d.$1 is MarketCancelCollectorCryptListing,
+      );
+      expect(cancel.$2, holderAddress);
+      expect(
+        dispatched.map((d) => d.$1).whereType<MarketCancelListing>(),
+        isEmpty,
+      );
+    },
+  );
+
+  // A Tensor listing is cancelled through Tensor's own builder, never the
+  // Mallow one, with the same signer re-point. The indexer names the seller as
+  // the owner while Tensor holds the asset in escrow.
+  testWidgets(
+    'cancelling a Tensor listing re-points to the selling session wallet and '
+    'dispatches the Tensor cancel',
+    (tester) async {
+      arrange(
+        ownerListed().copyWith(
+          lastSource: MarketSource.tensor,
+          price: 15000000.0,
+          currency: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+        ),
+      );
+      await pumpScreen(tester);
+      expect(find.text('Listed on Tensor'), findsOneWidget);
+      expect(find.text('Update listing'), findsNothing);
+
+      await tester.tap(find.text('Cancel listing'));
+      await pumpAction(tester);
+
+      expect(switches, [holderAddress]);
+      final cancel = dispatched.singleWhere(
+        (d) => d.$1 is MarketCancelTensorListing,
+      );
+      expect(cancel.$2, holderAddress);
+      expect(
+        dispatched.map((d) => d.$1).whereType<MarketCancelListing>(),
+        isEmpty,
+      );
+    },
+  );
+
   // The `fixed-price-cancel` kill switch must be read BEFORE the signer
   // re-point, as every other gated handler does: the re-point is a `/v0/login`
   // round trip whose restore is best-effort, so a killed flow has to refuse

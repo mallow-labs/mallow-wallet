@@ -34,6 +34,13 @@ class GeckoTerminalService {
   /// instead of the onchain pool path.
   static const coinIdTezos = 'tezos';
 
+  static const _poolCacheTtl = Duration(minutes: 30);
+  static const _ohlcvCacheTtl = Duration(seconds: 60);
+
+  final Map<String, ({String? pool, DateTime cachedAt})> _poolCache = {};
+  final Map<String, ({List<OhlcvCandle> candles, DateTime cachedAt})>
+  _ohlcvCache = {};
+
   /// Fetch OHLC candles for a CoinGecko coin id via the regular markets API
   /// (`/coins/{id}/ohlc`), for native assets that have no chartable on-chain
   /// pool. Returns USD candles with volume 0 (this endpoint omits volume) and
@@ -42,6 +49,12 @@ class GeckoTerminalService {
     String coinId,
     ChartTimeframe timeframe,
   ) async {
+    final cacheKey = 'coin:$coinId:${timeframe.name}';
+    final cached = _ohlcvCache[cacheKey];
+    if (cached != null &&
+        DateTime.now().difference(cached.cachedAt) < _ohlcvCacheTtl) {
+      return cached.candles;
+    }
     try {
       final response = await _dio.get<List<dynamic>>(
         '/coins/$coinId/ohlc',
@@ -53,10 +66,14 @@ class GeckoTerminalService {
       final data = response.data;
       if (data == null) return [];
 
-      return data
+      final candles = data
           .whereType<List<dynamic>>()
           .map(OhlcvCandle.fromCoinGeckoOhlc)
           .toList();
+      if (candles.isNotEmpty) {
+        _ohlcvCache[cacheKey] = (candles: candles, cachedAt: DateTime.now());
+      }
+      return candles;
     } catch (_) {
       return [];
     }
@@ -74,22 +91,41 @@ class GeckoTerminalService {
     ChartTimeframe timeframe, {
     String network = networkSolana,
   }) async {
+    final address = network == networkSolana
+        ? tokenAddress
+        : tokenAddress.toLowerCase();
+    final cacheKey = '$network:$address:${timeframe.name}';
+    final cached = _ohlcvCache[cacheKey];
+    if (cached != null &&
+        DateTime.now().difference(cached.cachedAt) < _ohlcvCacheTtl) {
+      return cached.candles;
+    }
     try {
       final poolAddress = await _getTopPool(tokenAddress, network);
       if (poolAddress == null) return [];
 
-      return await _getOhlcvForPool(poolAddress, timeframe, network);
+      final candles = await _getOhlcvForPool(poolAddress, timeframe, network);
+      if (candles.isNotEmpty) {
+        _ohlcvCache[cacheKey] = (candles: candles, cachedAt: DateTime.now());
+      }
+      return candles;
     } catch (_) {
       return [];
     }
   }
 
   Future<String?> _getTopPool(String tokenAddress, String network) async {
+    // EVM ids/addresses are lowercased in the CoinGecko onchain API.
+    final address = network == networkSolana
+        ? tokenAddress
+        : tokenAddress.toLowerCase();
+    final poolKey = '$network:$address';
+    final cached = _poolCache[poolKey];
+    if (cached != null &&
+        DateTime.now().difference(cached.cachedAt) < _poolCacheTtl) {
+      return cached.pool;
+    }
     try {
-      // EVM ids/addresses are lowercased in the CoinGecko onchain API.
-      final address = network == networkSolana
-          ? tokenAddress
-          : tokenAddress.toLowerCase();
       final response = await _dio.get<Map<String, dynamic>>(
         '/onchain/networks/$network/tokens/$address/pools',
         queryParameters: {'page': 1},
@@ -139,12 +175,19 @@ class GeckoTerminalService {
             ? volCompare
             : quoteRank(a).compareTo(quoteRank(b)); // asc
       });
+      if (candidates.isEmpty) {
+        _poolCache[poolKey] = (pool: null, cachedAt: DateTime.now());
+        return null;
+      }
       final best = candidates.first;
 
       // Pool address is in attributes.address or id (e.g. "solana_0xabc...")
       final attrs = best['attributes'] as Map<String, dynamic>?;
-      return attrs?['address'] as String? ??
+      final poolAddress =
+          attrs?['address'] as String? ??
           (best['id'] as String?)?.split('_').last;
+      _poolCache[poolKey] = (pool: poolAddress, cachedAt: DateTime.now());
+      return poolAddress;
     } catch (_) {
       return null;
     }

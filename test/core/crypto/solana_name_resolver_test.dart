@@ -1,11 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mallow_wallet/core/crypto/skr_resolver.dart';
+import 'package:mallow_wallet/core/crypto/sns_resolver.dart';
 import 'package:mallow_wallet/core/crypto/solana_name_resolver.dart';
+import 'package:mallow_wallet/core/crypto/srs_resolver.dart';
 
 void main() {
   group('SolanaNameResolver.isDomain', () {
-    test('accepts .sns, legacy .sol and .skr', () {
-      expect(SolanaNameResolver.isDomain('alice.sns'), isTrue);
+    test('accepts .sol, .sns and .skr', () {
       expect(SolanaNameResolver.isDomain('alice.sol'), isTrue);
+      expect(SolanaNameResolver.isDomain('alice.sns'), isTrue);
       expect(SolanaNameResolver.isDomain('alice.skr'), isTrue);
     });
 
@@ -21,15 +24,19 @@ void main() {
     });
   });
 
-  group('SolanaNameResolver.notice', () {
-    test('warns on a .sol name and names the .sns it was read as', () {
-      final notice = SolanaNameResolver.notice('Alice.sol');
-      expect(notice, contains('alice.sns'));
-    });
-
-    test('says nothing for .sns and .skr', () {
-      expect(SolanaNameResolver.notice('alice.sns'), isNull);
-      expect(SolanaNameResolver.notice('alice.skr'), isNull);
+  group('suffix routing', () {
+    // `alice.sol` and `alice.sns` live in separate registries and can belong
+    // to different wallets, so exactly one resolver may claim each suffix.
+    test('each suffix belongs to exactly one registry', () {
+      for (final (name, srs, sns, skr) in [
+        ('alice.sol', true, false, false),
+        ('alice.sns', false, true, false),
+        ('alice.skr', false, false, true),
+      ]) {
+        expect(SrsResolver.isSolDomain(name), srs, reason: name);
+        expect(SnsResolver.isSnsDomain(name), sns, reason: name);
+        expect(SkrResolver.isSkrDomain(name), skr, reason: name);
+      }
     });
   });
 }

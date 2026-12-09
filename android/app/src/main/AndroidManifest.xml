@@ -91,8 +91,15 @@
                 <data android:pathPrefix="/auth/callback" />
                 <data android:pathPrefix="/artwork/" />
                 <data android:pathPrefix="/collection/" />
+                <!-- Profiles: /@name, and /u/name from before it. -->
+                <data android:pathPrefix="/@" />
                 <data android:pathPrefix="/u/" />
                 <data android:pathPrefix="/a/" />
+                <!-- Signing links from other apps, in their verified form
+                     (/ul/v1/<method>). The same request as
+                     mallowwallet://v1/<method> below, on a link no other app
+                     can claim. -->
+                <data android:pathPrefix="/ul/" />
             </intent-filter>
             <!-- The return of Sign in with Apple's web flow. Android has no
                  native Apple sign-in, so the app opens Apple's page in a
@@ -120,9 +127,12 @@
                  (mallowwallet://wc), the X connect callback's fallback form
                  (mallowwallet://auth/callback?twitter=…, which the website's
                  /auth/callback page links to when the app link opened in the
-                 browser) and the unverified-link fallback, kept for
-                 environments where App Links verification is unavailable.
-                 None of them can sign, and no sign-in redirect uses it. -->
+                 browser), other apps' signing links (mallowwallet://v1/<method>)
+                 and the unverified-link fallback, kept for environments where
+                 App Links verification is unavailable. No sign-in redirect
+                 uses it, and none of them signs by arriving: a signing link
+                 only puts the browser's connect or review sheet in front of
+                 the user, for a sender the sheet says it cannot verify. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -79,7 +79,10 @@ class _SearchSheetState extends State<_SearchSheet> {
       // reachable, mirroring the normal search path. The bloc is disposed
       // when this sheet pops, so persist directly rather than dispatching an
       // event that may never run.
-      unawaited(sl<PreferencesService>().saveRecentSearch(uri.pathSegments[1]));
+      // Taken from the location, as a `/@name` link has no second segment.
+      unawaited(
+        sl<PreferencesService>().saveRecentSearch(location.split('/').last),
+      );
       Navigator.of(context).pop();
       context.push(location);
       return true;
@@ -374,6 +377,8 @@ class _FilterResultsList extends StatelessWidget {
         return false;
       },
       child: ListView.builder(
+        addAutomaticKeepAlives: false,
+        addRepaintBoundaries: false,
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: EdgeInsets.only(
           left: MallowTheme.spacing20,
@@ -403,6 +408,23 @@ class _FilterResultsList extends StatelessWidget {
   }
 
   void _onItemTap(BuildContext context, FilterResultItem item) {
+    final curationId = item.curationId;
+    if (filterType == SearchFilterType.curations) {
+      if (curationId == null || curationId.isEmpty) return;
+      openSearchCuration(
+        context,
+        SearchCurationResult(
+          id: curationId,
+          name: item.title,
+          artworkCount: item.artworkCount ?? 0,
+          thumbnailUrls: [?item.thumbnailUrl],
+          ownerAddress: item.creatorAddress,
+          ownerUsername: item.creatorUsername,
+        ),
+      );
+      return;
+    }
+
     if (item.mintAccount == null || item.mintAccount!.isEmpty) return;
 
     Navigator.of(context).pop(); // Close sheet

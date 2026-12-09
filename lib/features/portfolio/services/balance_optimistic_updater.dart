@@ -240,29 +240,16 @@ class BalanceOptimisticUpdater {
 
   /// Network refetch that writes [chain]'s cache through for [address].
   ///
-  /// Fetched **twice** on purpose. Both services coalesce on an in-flight fetch
-  /// keyed by address, so a single call can hand back a request the tokens tab
-  /// started *before* this transaction confirmed — a post-transaction refresh
-  /// that writes the pre-transaction rows straight back, after which the
-  /// invalidation signal only re-reads that same stale cache. The first call
-  /// drains whatever was already in flight (the coalescing entry is cleared
-  /// before its future completes), so the second one always opens a request
-  /// that began after confirmation. Bypassing the coalescing instead would mean
-  /// a force-refresh hook inside both shared services, whose `whenComplete`
-  /// bookkeeping is deadlock-sensitive — not worth it for one extra request per
-  /// confirmed send.
+  /// Passes `forceRefresh: true` so an in-flight fetch started before this
+  /// transaction confirmed cannot hand back stale pre-transaction rows.
   static Future<void> _refreshChainCache(Chain chain, String address) async {
     switch (chain) {
       case Chain.ethereum:
         if (!sl.isRegistered<EthereumTokenService>()) return;
-        final ethereum = sl<EthereumTokenService>();
-        await ethereum.getTokenBalances(address);
-        await ethereum.getTokenBalances(address);
+        await sl<EthereumTokenService>().refreshTokenBalances(address);
       case Chain.tezos:
         if (!sl.isRegistered<TezosTokenService>()) return;
-        final tezos = sl<TezosTokenService>();
-        await tezos.getTokenBalances(address);
-        await tezos.getTokenBalances(address);
+        await sl<TezosTokenService>().refreshTokenBalances(address);
       case Chain.solana:
         return;
     }

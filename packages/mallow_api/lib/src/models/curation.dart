@@ -105,3 +105,75 @@ sealed class CurationDetail with _$CurationDetail {
 
   factory CurationDetail.fromJson(Map<String, dynamic> json) => _$CurationDetailFromJson(json);
 }
+
+/// The likes of a curation: the answer of every `/v2/curations/{id}/like` call.
+// Hand-written until the vendored spec carries the routes, under another name
+// than the spec's `CurationLikeState` so the two can coexist after the sync.
+@freezed
+sealed class CurationLikes with _$CurationLikes {
+  const factory CurationLikes({
+    /// Accounts that like the curation.
+    @Default(0) int likes,
+
+    /// Whether the caller's account does. Always false without a signed login.
+    @Default(false) bool isLiked,
+  }) = _CurationLikes;
+
+  factory CurationLikes.fromJson(Map<String, dynamic> json) => _$CurationLikesFromJson(json);
+}
+
+/// One page of `GET /v2/curations`: every public curation made in the app.
+///
+/// `curations`, `total` and `nextPage` sit inside `result`, so the method
+/// returns `ApiResponse<PublicCurationsPage>`.
+// Hand-written until the vendored spec carries the route, under other names
+// than the spec's `CurationListPage` / `CurationListItem` so they can coexist
+// after the sync.
+@freezed
+sealed class PublicCurationsPage with _$PublicCurationsPage {
+  const factory PublicCurationsPage({
+    @Default([]) List<PublicCuration> curations,
+    @Default(0) int total,
+
+    /// Omitted on the last page.
+    int? nextPage,
+  }) = _PublicCurationsPage;
+
+  factory PublicCurationsPage.fromJson(Map<String, dynamic> json) =>
+      _$PublicCurationsPageFromJson(json);
+}
+
+/// A row of [PublicCurationsPage].
+@freezed
+sealed class PublicCuration with _$PublicCuration {
+  const factory PublicCuration({
+    required String id,
+    required String name,
+
+    /// 8 uppercase letters, the token in `mallow.art/c/<SLUG>` share links.
+    @Default('') String shareSlug,
+    @Default(0) int artworkCount,
+
+    /// Accounts that like the curation.
+    @Default(0) int likes,
+    required CurationOwner curator,
+
+    /// The first artworks with an image, in the curator's order. One to four.
+    @Default([]) List<PublicCurationPreview> previewArtworks,
+  }) = _PublicCuration;
+
+  factory PublicCuration.fromJson(Map<String, dynamic> json) => _$PublicCurationFromJson(json);
+}
+
+/// A preview artwork on a [PublicCuration].
+@freezed
+sealed class PublicCurationPreview with _$PublicCurationPreview {
+  const factory PublicCurationPreview({
+    required String mintAccount,
+    required String imageUrl,
+    @Default(false) bool nsfw,
+  }) = _PublicCurationPreview;
+
+  factory PublicCurationPreview.fromJson(Map<String, dynamic> json) =>
+      _$PublicCurationPreviewFromJson(json);
+}

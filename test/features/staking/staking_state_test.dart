@@ -8,33 +8,36 @@ import 'package:mallow_wallet/features/staking/staking_constants.dart';
 /// async wiring. They fail if someone changes *what* staking allows, not just
 /// how it's plumbed.
 void main() {
-  StakingDataResponse dataWith({int active = 0, int activating = 0}) =>
-      StakingDataResponse(
-        nativeApy: 0.0574,
-        liquidApy: 0.0559,
-        solPerMallowSol: 1.0,
-        totalSolStakedLamports: '0',
-        totalStakers: 0,
-        totalSeasonPoints: 0,
-        userData: StakingUserData(
-          spPerDay: 0,
-          nativeStake: NativeStakeBreakdown(
-            activeLamports: active,
-            inactiveLamports: 0,
-            activatingLamports: activating,
-            deactivatingLamports: 0,
-          ),
-          liquidStakeLamports: 0,
-        ),
-        currentSeason: const StakingSeason(
-          season: 3,
-          label: 'Season 3',
-          endsAt: null,
-          rewardPool: 0,
-          rewardsSentAt: null,
-        ),
-        leaderboard: const [],
-      );
+  StakingDataResponse dataWith({
+    int active = 0,
+    int activating = 0,
+    StakingSeason? season = const StakingSeason(
+      season: 3,
+      label: 'Season 3',
+      endsAt: null,
+      rewardPool: 0,
+      rewardsSentAt: null,
+    ),
+  }) => StakingDataResponse(
+    nativeApy: 0.0574,
+    liquidApy: 0.0559,
+    solPerMallowSol: 1.0,
+    totalSolStakedLamports: '0',
+    totalStakers: 0,
+    totalSeasonPoints: 0,
+    userData: StakingUserData(
+      spPerDay: 0,
+      nativeStake: NativeStakeBreakdown(
+        activeLamports: active,
+        inactiveLamports: 0,
+        activatingLamports: activating,
+        deactivatingLamports: 0,
+      ),
+      liquidStakeLamports: 0,
+    ),
+    currentSeason: season,
+    leaderboard: const [],
+  );
 
   group('the opening path', () {
     test('a fresh sheet lands on Liquid', () {
@@ -96,6 +99,50 @@ void main() {
         data: dataWith(active: 3000000000, activating: 1000000000),
       );
       expect(state.availableLamports, 4000000000);
+    });
+  });
+
+  group('with no reward season', () {
+    // Staking itself does not depend on a season: the form's bounds come from
+    // balances and stake, whether the API reports a season with an empty
+    // reward pool or no season at all.
+    test('a null season leaves the native unstake bound unchanged', () {
+      final state = StakingState(
+        tab: StakeTab.unstake,
+        stakeType: StakeType.native,
+        data: dataWith(
+          active: 3000000000,
+          activating: 1000000000,
+          season: null,
+        ),
+      );
+      expect(state.data!.hasRewardSeason, isFalse);
+      expect(state.availableLamports, 4000000000);
+    });
+
+    test('a null season leaves the stake form submittable', () {
+      final state = StakingState(
+        solLamports: 5000000000,
+        amount: '1',
+        data: dataWith(season: null),
+      );
+      expect(state.canSubmit, isTrue);
+    });
+
+    test('a season needs a reward pool to count as a reward season', () {
+      expect(dataWith().hasRewardSeason, isFalse);
+      expect(
+        dataWith(
+          season: const StakingSeason(
+            season: 6,
+            label: 'Season 6',
+            endsAt: null,
+            rewardPool: 125000,
+            rewardsSentAt: null,
+          ),
+        ).hasRewardSeason,
+        isTrue,
+      );
     });
   });
 

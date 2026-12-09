@@ -28,8 +28,14 @@ import 'package:mallow_wallet/features/send/services/tezos_transfer_service.dart
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 import 'package:wallet/wallet.dart' show EthereumAddress;
+import 'package:solana/dto.dart' show Account, AccountResult, Context;
 import 'package:solana/solana.dart'
-    show ComputeBudgetInstruction, TokenProgramType;
+    show
+        ComputeBudgetInstruction,
+        Ed25519HDPublicKey,
+        TokenProgram,
+        TokenProgramType,
+        findAssociatedTokenAddress;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'send_bloc_test.mocks.dart';
@@ -502,6 +508,10 @@ void main() {
         seed: () => const SendState.input(recipient: testRecipientAddress),
         act: (bloc) => bloc.add(const SendEvent.setMaxAmount()),
         expect: () => [
+          const SendState.input(
+            recipient: testRecipientAddress,
+            isComputingMax: true,
+          ),
           // 1 SOL − 21 500 lamports of fee, to the lamport. Not a round buffer:
           // the residue is 0, which is the only legal way to empty a wallet.
           const SendState.input(
@@ -613,6 +623,10 @@ void main() {
         seed: () => const SendState.input(recipient: testRecipientAddress),
         act: (bloc) => bloc.add(const SendEvent.setMaxAmount()),
         expect: () => [
+          const SendState.input(
+            recipient: testRecipientAddress,
+            isComputingMax: true,
+          ),
           SendState.input(
             recipient: testRecipientAddress,
             amount: TokenAmount.lamportsToSol(
@@ -711,7 +725,10 @@ void main() {
         ),
         seed: () => const SendState.input(token: testToken),
         act: (bloc) => bloc.add(const SendEvent.setMaxAmount()),
-        expect: () => [const SendState.input(token: testToken, amount: '50')],
+        expect: () => [
+          const SendState.input(token: testToken, isComputingMax: true),
+          const SendState.input(token: testToken, amount: '50'),
+        ],
       );
 
       // `uiBalance` is a double. For a large or high-decimal balance it
@@ -750,6 +767,7 @@ void main() {
         seed: () => const SendState.input(token: testToken),
         act: (bloc) => bloc.add(const SendEvent.setMaxAmount()),
         expect: () => [
+          const SendState.input(token: testToken, isComputingMax: true),
           // 49_999_999 base units at 6 decimals — NOT the cached 50.0.
           const SendState.input(token: testToken, amount: '49.999999'),
         ],
@@ -775,7 +793,10 @@ void main() {
         ),
         seed: () => const SendState.input(token: testToken),
         act: (bloc) => bloc.add(const SendEvent.setMaxAmount()),
-        expect: () => [const SendState.input(token: testToken, amount: '50')],
+        expect: () => [
+          const SendState.input(token: testToken, isComputingMax: true),
+          const SendState.input(token: testToken, amount: '50'),
+        ],
         verify: (_) {
           verify(
             mockRpcService.requireOwnedTokenAccount(
@@ -818,6 +839,10 @@ void main() {
         seed: () => const SendState.input(token: testTokenOddBalance),
         act: (bloc) => bloc.add(const SendEvent.setMaxAmount()),
         expect: () => [
+          const SendState.input(
+            token: testTokenOddBalance,
+            isComputingMax: true,
+          ),
           const SendState.input(
             token: testTokenOddBalance,
             amount: '12.345678',
@@ -869,6 +894,7 @@ void main() {
         seed: () => const SendState.input(token: highDecimalToken),
         act: (bloc) => bloc.add(const SendEvent.setMaxAmount()),
         expect: () => [
+          const SendState.input(token: highDecimalToken, isComputingMax: true),
           const SendState.input(token: highDecimalToken, amount: '1'),
         ],
       );
@@ -896,8 +922,117 @@ void main() {
           sl<PreferencesService>(),
         ),
         act: (bloc) => bloc.add(const SendEvent.setMaxAmount()),
-        expect: () => [const SendState.input(amount: '0')],
+        expect: () => [
+          const SendState.input(isComputingMax: true),
+          const SendState.input(amount: '0'),
+        ],
       );
+
+      // A native-SOL Max reads the balance and simulates the fee before it has
+      // an amount, so the sheet is told it is working — and holds a second tap
+      // and the review until the amount lands.
+      group('while the Max is pricing', () {
+        late Completer<int> balance;
+
+        SendBloc build() => SendBloc(
+          mockRpcService,
+          mockWalletManager,
+          authGate,
+          mockPriceService,
+          const FeeConfig(),
+          mockExecutor,
+          mockTezos,
+          mockEthereum,
+          sl<PreferencesService>(),
+        );
+
+        setUp(() {
+          balance = Completer<int>();
+          when(
+            mockRpcService.getBalanceForAddress(testWalletAddress),
+          ).thenAnswer((_) => balance.future);
+          stubSolFeePlan(feeLamports: 21500);
+        });
+
+        blocTest<SendBloc, SendState>(
+          'ignores a second Max tap',
+          build: build,
+          seed: () => const SendState.input(recipient: testRecipientAddress),
+          act: (bloc) async {
+            bloc.add(const SendEvent.setMaxAmount());
+            await Future<void>.delayed(Duration.zero);
+            bloc.add(const SendEvent.setMaxAmount());
+            await Future<void>.delayed(Duration.zero);
+            balance.complete(1000000000);
+          },
+          expect: () => [
+            const SendState.input(
+              recipient: testRecipientAddress,
+              isComputingMax: true,
+            ),
+            const SendState.input(
+              recipient: testRecipientAddress,
+              amount: '0.9999785',
+            ),
+          ],
+          verify: (_) => verify(
+            mockRpcService.getBalanceForAddress(testWalletAddress),
+          ).called(1),
+        );
+
+        blocTest<SendBloc, SendState>(
+          'holds the review until the amount lands',
+          build: build,
+          seed: () => const SendState.input(recipient: testRecipientAddress),
+          act: (bloc) async {
+            bloc.add(const SendEvent.setMaxAmount());
+            await Future<void>.delayed(Duration.zero);
+            bloc.add(const SendEvent.validateAndProceed());
+            await Future<void>.delayed(Duration.zero);
+            balance.complete(1000000000);
+          },
+          expect: () => [
+            const SendState.input(
+              recipient: testRecipientAddress,
+              isComputingMax: true,
+            ),
+            const SendState.input(
+              recipient: testRecipientAddress,
+              amount: '0.9999785',
+            ),
+          ],
+        );
+
+        // The amount was priced for the old destination, so it is not the Max
+        // for the new one, and its plan must not be signed against it.
+        blocTest<SendBloc, SendState>(
+          'drops a Max priced for a recipient that has since changed',
+          build: build,
+          seed: () => const SendState.input(recipient: testRecipientAddress),
+          act: (bloc) async {
+            bloc.add(const SendEvent.setMaxAmount());
+            await Future<void>.delayed(Duration.zero);
+            bloc.add(const SendEvent.setRecipient(testWalletAddress));
+            await Future<void>.delayed(Duration.zero);
+            balance.complete(1000000000);
+          },
+          expect: () => anything,
+          verify: (bloc) {
+            final state = bloc.state as SendInput;
+            expect(state.recipient, testWalletAddress);
+            expect(state.amount, isEmpty);
+            expect(state.isComputingMax, isFalse);
+            expect(
+              bloc.isSolMaxAmount('0.9999785', testRecipientAddress),
+              isFalse,
+            );
+            expect(
+              bloc.isSolMaxAmount('0.9999785', testWalletAddress),
+              isFalse,
+            );
+          },
+        );
+      });
     });
 
     // The native branch used to have no max at all (`double.infinity`),
@@ -1009,10 +1144,14 @@ void main() {
           bloc.add(const SendEvent.setAmount('0.9999785'));
         },
         // Re-validating the Max amount leaves the state untouched — bloc drops
-        // an emit equal to the current state, so the absence of a third entry
+        // an emit equal to the current state, so the absence of a fourth entry
         // *is* the assertion: no `amountError` was attached.
         expect: () => [
           const SendState.input(recipient: testRecipientAddress),
+          const SendState.input(
+            recipient: testRecipientAddress,
+            isComputingMax: true,
+          ),
           const SendState.input(
             recipient: testRecipientAddress,
             amount: '0.9999785',
@@ -1821,6 +1960,210 @@ void main() {
       );
     });
 
+    // The destination token account check decides whether the transfer also
+    // creates (and pays rent for) the recipient's account. A wrong "missing"
+    // adds a create instruction for an account that exists and the send fails;
+    // these pin what may be remembered about it and who may use the memory.
+    group('destination token account check', () {
+      const ataRent = 2039280;
+
+      SendBloc build() => SendBloc(
+        mockRpcService,
+        mockWalletManager,
+        authGate,
+        mockPriceService,
+        const FeeConfig(),
+        mockExecutor,
+        mockTezos,
+        mockEthereum,
+        sl<PreferencesService>(),
+      );
+
+      Future<String> ataFor(TokenProgramType program) async =>
+          (await findAssociatedTokenAddress(
+            owner: Ed25519HDPublicKey.fromBase58(testRecipientAddress),
+            mint: Ed25519HDPublicKey.fromBase58(testToken.mint),
+            tokenProgramType: program,
+          )).toBase58();
+
+      AccountResult found() => AccountResult(
+        context: Context(slot: BigInt.one),
+        value: Account(
+          lamports: ataRent,
+          owner: TokenProgram.programId,
+          data: null,
+          executable: false,
+          rentEpoch: BigInt.zero,
+        ),
+      );
+
+      AccountResult missing() =>
+          AccountResult(context: Context(slot: BigInt.one), value: null);
+
+      /// Answers each destination-account probe with the next entry of
+      /// [answers] (the last one repeats), and records the address probed. An
+      /// entry that is not an [AccountResult] is thrown.
+      List<String> stubProbes(List<Object> answers) {
+        final probed = <String>[];
+        when(
+          mockRpcService.getAccountInfo(
+            any,
+            encoding: anyNamed('encoding'),
+            dataSlice: anyNamed('dataSlice'),
+          ),
+        ).thenAnswer((invocation) async {
+          probed.add(invocation.positionalArguments.first as String);
+          final answer =
+              answers[probed.length <= answers.length
+                  ? probed.length - 1
+                  : answers.length - 1];
+          if (answer is AccountResult) return answer;
+          throw answer;
+        });
+        return probed;
+      }
+
+      setUp(() {
+        when(
+          mockRpcService.getTokenProgramTypeForMint(any),
+        ).thenAnswer((_) async => TokenProgramType.tokenProgram);
+        when(
+          mockRpcService.getMinimumBalanceForRentExemption(any),
+        ).thenAnswer((_) async => ataRent);
+      });
+
+      Future<SendInput> estimate(SendBloc bloc) async {
+        bloc.add(const SendEvent.estimateFee());
+        await pumpEventQueue();
+        return bloc.state as SendInput;
+      }
+
+      const input = SendState.input(
+        recipient: testRecipientAddress,
+        amount: '25.0',
+        token: testToken,
+      );
+
+      test('the amount step reuses an account it has already seen', () async {
+        final probed = stubProbes([found()]);
+        final bloc = build()..emit(input);
+        addTearDown(bloc.close);
+
+        expect((await estimate(bloc)).ataRentLamports, 0);
+        expect((await estimate(bloc)).ataRentLamports, 0);
+
+        expect(probed, hasLength(1));
+      });
+
+      test('a failed read is not remembered: the next estimate reads the '
+          'chain again', () async {
+        final probed = stubProbes([Exception('timeout'), found()]);
+        final bloc = build()..emit(input);
+        addTearDown(bloc.close);
+
+        await estimate(bloc);
+        expect((await estimate(bloc)).ataRentLamports, 0);
+
+        expect(probed, hasLength(2));
+      });
+
+      test('a "missing" answer probed under the fallback token program is '
+          'not remembered, and never answers for the Token-2022 '
+          'account', () async {
+        // First the mint lookup fails inside the RPC service, which answers
+        // classic SPL. Then it succeeds and names Token-2022.
+        var lookups = 0;
+        when(mockRpcService.getTokenProgramTypeForMint(any)).thenAnswer(
+          (_) async => ++lookups == 1
+              ? TokenProgramType.tokenProgram
+              : TokenProgramType.token2022Program,
+        );
+        // Nothing lives at the classic-seed address; the Token-2022 account
+        // exists.
+        final probed = stubProbes([missing(), found()]);
+        final bloc = build()..emit(input);
+        addTearDown(bloc.close);
+
+        expect((await estimate(bloc)).ataRentLamports, ataRent);
+        expect((await estimate(bloc)).ataRentLamports, 0);
+
+        expect(probed, [
+          await ataFor(TokenProgramType.tokenProgram),
+          await ataFor(TokenProgramType.token2022Program),
+        ]);
+      });
+
+      test('the review reads the chain even when the amount step has an '
+          'answer', () async {
+        // Seen on the amount step, then closed before the review.
+        final probed = stubProbes([found(), missing()]);
+        final bloc = build()..emit(input);
+        addTearDown(bloc.close);
+
+        expect((await estimate(bloc)).ataRentLamports, 0);
+        bloc.add(const SendEvent.validateAndProceed());
+        await pumpEventQueue();
+
+        expect(probed, hasLength(2));
+        final ready = bloc.state as SendReady;
+        expect(ready.ataRentLamports, ataRent);
+        expect(ready.estimatedFeeLamports, 5000 + ataRent);
+      });
+
+      test(
+        'the review sees a recipient funded since the amount step',
+        () async {
+          final probed = stubProbes([missing(), found()]);
+          final bloc = build()..emit(input);
+          addTearDown(bloc.close);
+
+          expect((await estimate(bloc)).ataRentLamports, ataRent);
+          bloc.add(const SendEvent.validateAndProceed());
+          await pumpEventQueue();
+
+          expect(probed, hasLength(2));
+          expect((bloc.state as SendReady).ataRentLamports, 0);
+        },
+      );
+
+      test('every simulation reads the chain', () async {
+        final probed = stubProbes([missing(), found()]);
+        when(
+          mockRpcService.simulateWithDelta(
+            address: anyNamed('address'),
+            simulate: anyNamed('simulate'),
+            requirePreBalance: anyNamed('requirePreBalance'),
+          ),
+        ).thenAnswer(
+          (_) async => const SimulationDelta(
+            result: SimulationResult(success: true, unitsConsumed: 30000),
+            lamportsDelta: -5000,
+          ),
+        );
+        final bloc = build()
+          ..emit(
+            const SendState.ready(
+              recipient: testRecipientAddress,
+              amountString: '25.0',
+              amount: 25.0,
+              token: testToken,
+              estimatedFeeLamports: 5000,
+              totalCost: 25.0,
+            ),
+          );
+        addTearDown(bloc.close);
+
+        bloc.add(const SendEvent.simulate());
+        await pumpEventQueue();
+        bloc.add(const SendEvent.simulate());
+        await pumpEventQueue();
+
+        final ata = await ataFor(TokenProgramType.tokenProgram);
+        expect(probed, [ata, ata]);
+        expect((bloc.state as SendReady).simulationResult?.success, isTrue);
+      });
+    });
+
     group('Reset event', () {
       blocTest<SendBloc, SendState>(
         'preserves recipient/amount when resetting from ready state',
@@ -2013,6 +2356,10 @@ void main() {
         },
         expect: () => [
           const SendState.input(recipient: tezosRecipient),
+          const SendState.input(
+            recipient: tezosRecipient,
+            isComputingMax: true,
+          ),
           const SendState.input(recipient: tezosRecipient, amount: '4.93565'),
         ],
         verify: (_) {
@@ -3162,6 +3509,7 @@ void main() {
         },
         expect: () => [
           const SendState.input(recipient: ethRecipient),
+          const SendState.input(recipient: ethRecipient, isComputingMax: true),
           const SendState.input(recipient: ethRecipient, amount: '0.5'),
         ],
         verify: (_) {

@@ -63,15 +63,31 @@ class HistorySection extends StatelessWidget {
 }
 
 /// Marketplace badge appended to a mint row — the webapp's
-/// `MarketSourceDisplay` (`Constants`). `mallow` and
-/// `unknown` are omitted at the call site, so they're absent here.
+/// `MarketSourceDisplay` (`Constants`). The sources that get no badge are in
+/// [_unbadgedSources], so they're absent here.
 const _marketSourceDisplay = <String, String>{
   'magic-eden': 'ME',
   'exchange-art': 'EA',
   'formfunction': 'FoFu',
   'objkt': 'Objkt',
   'opensea': 'OpenSea',
+  'collector-crypt': 'CC',
+  'tensor': 'Tensor',
 };
+
+/// Sources whose rows carry no badge: Mallow's own, the server's "not known",
+/// and off-Mallow activity on a raffle that is otherwise a Mallow listing.
+const _unbadgedSources = {'mallow', 'unknown', 'rafffle'};
+
+/// The " on <marketplace>" suffix of a history row, or empty for a row that
+/// gets none. A source this build has no badge for still gets a suffix: the
+/// event did happen somewhere else, and saying nothing would read as Mallow.
+@visibleForTesting
+String marketSourceSuffix(String? source) {
+  final value = source?.trim() ?? '';
+  if (value.isEmpty || _unbadgedSources.contains(value)) return '';
+  return ' on ${_marketSourceDisplay[value] ?? 'another marketplace'}';
+}
 
 /// Maps a market event onto [ActivityListRow]. Verbs mirror the webapp's
 /// `EventDescription`; which rows carry a price mirrors `ProvenanceEvents`.
@@ -169,10 +185,7 @@ class _ActivityRow extends StatelessWidget {
     return 'Edition #${formatCount(number)}';
   }
 
-  String get _sourceSuffix {
-    final display = _marketSourceDisplay[event.source];
-    return display == null ? '' : ' on $display';
-  }
+  String get _sourceSuffix => marketSourceSuffix(event.source);
 
   /// Which events carry a meaningful price, ported from
   /// `ProvenanceEvents`. Three exclusions matter:

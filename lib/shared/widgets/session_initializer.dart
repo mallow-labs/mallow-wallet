@@ -1,12 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/network/auth_service.dart';
+import '../../core/services/deep_link_handler_registry.dart';
 import '../../core/services/post_session_action_registry.dart';
 import '../../core/services/push_notification_service.dart';
 import '../../core/session/session_manager.dart';
 import '../../di.dart';
+import '../../features/activity/services/received_transfer_opener.dart';
 import '../../features/home/widgets/home_screen_skeleton.dart';
+import '../../features/portfolio/services/device_wallet_import_reporter.dart';
 import '../theme/mallow_theme.dart';
 import '../utils/chain.dart';
 import '../utils/notification_link.dart';
@@ -28,6 +33,9 @@ import 'mallow_svg_icon.dart';
 /// - **Background tap**: a [ValueNotifier] listener fires [_onDeepLink]
 ///   whenever [PushNotificationService.pendingDeepLink] changes while the
 ///   app is running.
+///
+/// On a resume it also tells [PushNotificationService.syncIfStale], which
+/// repeats the device's push registration when the last one is over a day old.
 ///
 /// It also fires the [PostSessionTrigger]s that [PostSessionActionRegistry]
 /// actions run on: the session becoming ready, an app resume, and a signing
@@ -92,6 +100,10 @@ class _SessionInitializerState extends State<SessionInitializer>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed || !_sessionReady) return;
+    // An app kept in memory never cold-starts, so this is the only place its
+    // push registration is refreshed. The service decides whether one is due,
+    // and shares the call between the initializers mounted at once.
+    unawaited(_pushService.syncIfStale());
     _postSession.dispatch(context, PostSessionTrigger.resumed);
   }
 
@@ -147,11 +159,22 @@ class _SessionInitializerState extends State<SessionInitializer>
     // Warm the profile bulk-lookup cache for every local wallet (no-op if the
     // profile restore above already did). Lets owned/created gates resolve
     // profile-linked wallets in Account sessions too, without waiting for the
-    // drawer to open. Best-effort — offline just leaves the cache cold.
+    // drawer to open. Best-effort — offline just leaves the cache cold, so do
+    // not block mounting the main shell on it.
+    unawaited(
+      sl<SessionManager>().warmProfileLookup().catchError((Object e) {
+        debugPrint('[SessionInitializer] Profile lookup warm failed: $e');
+      }),
+    );
+
+    // Ask the backend to import the art of every wallet on the device, not
+    // only the one the session started for. After the profile restore, so the
+    // session's wallets are complete when they are stamped as used. It keeps
+    // listening for session and wallet changes; repeat calls are no-ops.
     try {
-      await sl<SessionManager>().warmProfileLookup();
+      sl<DeviceWalletImportReporter>().start();
     } catch (e) {
-      debugPrint('[SessionInitializer] Profile lookup warm failed: $e');
+      debugPrint('[SessionInitializer] Device wallet import failed: $e');
     }
 
     // Register for push notifications after successful auth
@@ -182,12 +205,36 @@ class _SessionInitializerState extends State<SessionInitializer>
     }
   }
 
-  /// A pending deep link is either an in-app route path or a mallow.art URL
-  /// for a notification whose destination has no mobile screen (Gumball,
-  /// Jellybean, store, Talk post, staking). Handing the latter to `context.go`
-  /// would land on "Page not found".
+  /// A pending deep link is an in-app route path, a mallow.art URL for a
+  /// notification whose destination has no mobile screen (Gumball, Jellybean,
+  /// store, Talk post, staking), a link in the app's own scheme for a feature
+  /// to claim, or a received transfer. Handing a URL to
+  /// `context.go` would land on "Page not found", and a transfer is not a
+  /// route: it moves the session to the wallet that received it and opens the
+  /// activity sheet on the transaction.
   void _navigateToDeepLink(String destination) {
+    final transfer = ReceivedTransferTarget.fromDestination(destination);
+    if (transfer != null) {
+      unawaited(openReceivedTransfer(context, transfer, overHome: true));
+      return;
+    }
+    if (isNotificationAppLink(destination)) {
+      // With no feature to claim it there is nothing to open: the tap has
+      // already brought the app to the front.
+      sl<DeepLinkHandlerRegistry>().handle(
+        Uri.parse(destination),
+        replay: false,
+      );
+      return;
+    }
     if (isNotificationWebLink(destination)) {
+      // A feature that claims this link (the same claim an inbound universal
+      // link gets) opens its own screen; anything unclaimed opens the web.
+      final uri = Uri.tryParse(destination);
+      if (uri != null &&
+          sl<DeepLinkHandlerRegistry>().handle(uri, replay: false)) {
+        return;
+      }
       openNotificationWebLink(destination);
       return;
     }

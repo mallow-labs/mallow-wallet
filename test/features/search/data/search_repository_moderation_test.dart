@@ -15,6 +15,8 @@ import '../../moderation/support/moderation_fakes.dart';
 
 class _Api extends Mock implements api.MallowApiClient {}
 
+class _V2 extends Mock implements api.MallowApiV2Client {}
+
 class _Dio extends Mock implements Dio {}
 
 const _blocked = 'BlockedArtist1111111111111111111111111111111';
@@ -61,7 +63,12 @@ void main() {
     ModerationFilter.resetAttributions();
     client = _Api();
     moderation = moderationOver(blocked: [_blocked], own: [_me]).filter;
-    repo = SearchRepository(client, _Dio(), moderation: () => moderation);
+    repo = SearchRepository(
+      client,
+      _V2(),
+      _Dio(),
+      moderation: () => moderation,
+    );
     pagesAsked = [];
   });
 
@@ -97,7 +104,12 @@ void main() {
     test('drops an artwork the viewer reported', () async {
       final m = moderationOver();
       m.hides.hide(api.ReportTargetType.artwork, 'b');
-      repo = SearchRepository(client, _Dio(), moderation: () => m.filter);
+      repo = SearchRepository(
+        client,
+        _V2(),
+        _Dio(),
+        moderation: () => m.filter,
+      );
       serve({
         0: [_nft('a'), _nft('b'), _nft('c')],
       });
@@ -190,6 +202,7 @@ void main() {
         'whole', () async {
       repo = SearchRepository(
         client,
+        _V2(),
         _Dio(),
         moderation: () => ModerationFilter(),
       );
@@ -230,7 +243,7 @@ void main() {
         alias: 'reported-id',
       );
       final dio = _Dio();
-      repo = SearchRepository(client, dio, moderation: () => m.filter);
+      repo = SearchRepository(client, _V2(), dio, moderation: () => m.filter);
       when(
         () => dio.get<List<dynamic>>(
           any(),
@@ -297,7 +310,7 @@ void main() {
     test('drops a blocked artist\'s artwork the app has seen with its '
         'creator', () async {
       final dio = _Dio();
-      repo = SearchRepository(client, dio, moderation: () => moderation);
+      repo = SearchRepository(client, _V2(), dio, moderation: () => moderation);
       when(
         () => dio.get<List<dynamic>>(
           any(),
@@ -332,7 +345,7 @@ void main() {
 
     test('token results are never filtered', () async {
       final dio = _Dio();
-      repo = SearchRepository(client, dio, moderation: () => moderation);
+      repo = SearchRepository(client, _V2(), dio, moderation: () => moderation);
       when(() => client.search(any())).thenThrow(Exception('offline'));
       when(() => client.searchCurations(any())).thenThrow(Exception('offline'));
       when(

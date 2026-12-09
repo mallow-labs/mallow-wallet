@@ -146,7 +146,7 @@ class _ArtworkImageState extends State<_ArtworkImage>
   /// Download progress (0..1) of the original, fed by the image stream's chunk
   /// events. Null until the first chunk with a known byte total arrives; while
   /// null the bar is suppressed entirely (no indeterminate/generic fallback).
-  double? _fullResProgress;
+  final ValueNotifier<double?> _fullResProgress = ValueNotifier<double?>(null);
 
   /// This screen's route, watched so we can tell when it starts popping.
   ModalRoute<dynamic>? _route;
@@ -352,6 +352,7 @@ class _ArtworkImageState extends State<_ArtworkImage>
     }
     _disposeVideo();
     _modelSession.dispose();
+    _fullResProgress.dispose();
     super.dispose();
   }
 
@@ -399,7 +400,7 @@ class _ArtworkImageState extends State<_ArtworkImage>
     _fullResListener = null;
     _fullResProvider = null;
     _fullResLoading = false;
-    _fullResProgress = null;
+    _fullResProgress.value = null;
     resetDirectFallback(_FallbackSurface.fullRes);
   }
 
@@ -436,21 +437,19 @@ class _ArtworkImageState extends State<_ArtworkImage>
     _fullResListener = ImageStreamListener(
       (info, _) {
         if (!mounted || _fullResProvider != null) return;
+        _fullResProgress.value = null;
         setState(() {
           _fullResProvider = provider;
           _fullResLoading = false;
-          _fullResProgress = null;
         });
       },
       onChunk: (event) {
         if (!mounted || !_fullResLoading) return;
         final total = event.expectedTotalBytes;
         if (total == null || total == 0) return;
-        setState(
-          () => _fullResProgress = (event.cumulativeBytesLoaded / total).clamp(
-            0.0,
-            1.0,
-          ),
+        _fullResProgress.value = (event.cumulativeBytesLoaded / total).clamp(
+          0.0,
+          1.0,
         );
       },
       // Silently keep the 800-bucket poster if the original can't be fetched.
@@ -619,7 +618,7 @@ class _ArtworkImageState extends State<_ArtworkImage>
     final hasImage = widget.artwork.imageUrl.isNotEmpty;
     // Cap the entire artwork section (including padding) at 60% of screen
     // height so tall images don't dominate the scroll view.
-    final maxSectionHeight = MediaQuery.of(context).size.height * 0.6;
+    final maxSectionHeight = MediaQuery.sizeOf(context).height * 0.6;
     const sectionPadding = MallowTheme.spacing26;
     // Double the bottom padding so the fullscreen button sits below the artwork
     // instead of overlapping it.
@@ -687,14 +686,19 @@ class _ArtworkImageState extends State<_ArtworkImage>
       child: Stack(
         children: [
           section,
-          if (_fullResLoading && _fullResProgress != null)
+          if (_fullResLoading)
             Positioned(
               top: 0,
               left: 0,
               right: 0,
               // Only ever shown for the original download, and only once its
               // byte total is known — so this is always a determinate bar.
-              child: _MediaLoadingBar(progress: _fullResProgress),
+              child: ValueListenableBuilder<double?>(
+                valueListenable: _fullResProgress,
+                builder: (_, progress, _) => progress == null
+                    ? const SizedBox.shrink()
+                    : _MediaLoadingBar(progress: progress),
+              ),
             ),
           if (controls != null)
             Positioned(
@@ -988,13 +992,19 @@ class _ArtworkImageState extends State<_ArtworkImage>
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
-        // Expanding is the explicit zoom intent: only now is the original
-        // worth fetching, and the inline poster sharpens for the return trip.
-        if (_fullResProvider == null && !_fullResLoading) _loadFullRes();
+        // Glancing at fullscreen uses the already-cached 800-bucket Hero
+        // poster; only when the user actually pinches to zoom inside the
+        // fullscreen viewer is the multi-megabyte original fetched, and once
+        // decoded it also sharpens the inline poster from the shared cache.
         _showArtworkFullscreen(
           context,
           widget.artwork.imageUrl,
           heroTag: _heroTag,
+          onFullResLoaded: () {
+            if (mounted && _fullResProvider == null && !_fullResLoading) {
+              _loadFullRes();
+            }
+          },
         );
       },
       child: Padding(
@@ -1073,14 +1083,18 @@ void _showArtworkFullscreen(
   BuildContext context,
   String imageUrl, {
   required Object heroTag,
+  VoidCallback? onFullResLoaded,
 }) {
   Navigator.of(context, rootNavigator: true).push(
     PageRouteBuilder<void>(
       opaque: false,
       barrierColor: Colors.transparent,
       transitionDuration: const Duration(milliseconds: 200),
-      pageBuilder: (_, _, _) =>
-          _ArtworkFullscreenViewer(imageUrl: imageUrl, heroTag: heroTag),
+      pageBuilder: (_, _, _) => _ArtworkFullscreenViewer(
+        imageUrl: imageUrl,
+        heroTag: heroTag,
+        onFullResLoaded: onFullResLoaded,
+      ),
       transitionsBuilder: (_, animation, _, child) =>
           FadeTransition(opacity: animation, child: child),
     ),
@@ -1091,6 +1105,7 @@ class _ArtworkFullscreenViewer extends StatefulWidget {
   const _ArtworkFullscreenViewer({
     required this.imageUrl,
     required this.heroTag,
+    this.onFullResLoaded,
   });
 
   final String imageUrl;
@@ -1098,6 +1113,7 @@ class _ArtworkFullscreenViewer extends StatefulWidget {
   /// Matches the inline detail image's Hero so the fullscreen image flies in
   /// from — and, on a clean pop, back to — the inline artwork.
   final Object heroTag;
+  final VoidCallback? onFullResLoaded;
 
   @override
   State<_ArtworkFullscreenViewer> createState() =>
@@ -1128,7 +1144,7 @@ class _ArtworkFullscreenViewerState extends State<_ArtworkFullscreenViewer>
   /// Download progress (0..1) of the full-resolution original, fed by the image
   /// stream's chunk events. Null when the byte total is unknown — the bar falls
   /// back to indeterminate in that case.
-  double? _fullResProgress;
+  final ValueNotifier<double?> _fullResProgress = ValueNotifier<double?>(null);
 
   /// Drives drag-to-dismiss. While the image is at minimum zoom, a single-finger
   /// drag moves the artwork with the finger in any direction (fading the
@@ -1144,7 +1160,7 @@ class _ArtworkFullscreenViewerState extends State<_ArtworkFullscreenViewer>
   /// animated scalar distance along [_motionUnit]; the listener maps it back onto
   /// [_drag] as the image springs to center.
   late final AnimationController _resetController;
-  Offset _drag = Offset.zero;
+  final ValueNotifier<Offset> _drag = ValueNotifier<Offset>(Offset.zero);
 
   /// Unit direction the settle-back spring rides along (the drag vector at
   /// release), so the animated scalar distance maps back onto [_drag].
@@ -1198,7 +1214,7 @@ class _ArtworkFullscreenViewerState extends State<_ArtworkFullscreenViewer>
   }
 
   void _onMotionTick() {
-    setState(() => _drag = _motionUnit * _resetController.value);
+    _drag.value = _motionUnit * _resetController.value;
   }
 
   /// Decode-width cap for the full-resolution original. Without it a 4000×4000
@@ -1232,21 +1248,20 @@ class _ArtworkFullscreenViewerState extends State<_ArtworkFullscreenViewer>
     _fullResListener = ImageStreamListener(
       (info, _) {
         if (!mounted || _fullResProvider != null) return;
+        _fullResProgress.value = null;
         setState(() {
           _fullResProvider = provider;
           _fullResLoading = false;
-          _fullResProgress = null;
         });
+        widget.onFullResLoaded?.call();
       },
       onChunk: (event) {
         if (!mounted || !_fullResLoading) return;
         final total = event.expectedTotalBytes;
         if (total == null || total == 0) return;
-        setState(
-          () => _fullResProgress = (event.cumulativeBytesLoaded / total).clamp(
-            0.0,
-            1.0,
-          ),
+        _fullResProgress.value = (event.cumulativeBytesLoaded / total).clamp(
+          0.0,
+          1.0,
         );
       },
       // Silently keep the CDN image if the original can't be fetched.
@@ -1290,6 +1305,8 @@ class _ArtworkFullscreenViewerState extends State<_ArtworkFullscreenViewer>
     }
     _transformController.dispose();
     _resetController.dispose();
+    _drag.dispose();
+    _fullResProgress.dispose();
     super.dispose();
   }
 
@@ -1302,13 +1319,13 @@ class _ArtworkFullscreenViewerState extends State<_ArtworkFullscreenViewer>
     // Only single-finger drags at minimum zoom drag-to-dismiss; anything else
     // (a pinch, or a pan while zoomed in) belongs to the InteractiveViewer.
     if (details.pointerCount != 1 || _currentScale > 1.01) {
-      if (_drag != Offset.zero && !_resetController.isAnimating) {
+      if (_drag.value != Offset.zero && !_resetController.isAnimating) {
         _animateReset();
       }
       return;
     }
     _resetController.stop();
-    setState(() => _drag += details.focalPointDelta);
+    _drag.value = _drag.value + details.focalPointDelta;
   }
 
   void _onInteractionEnd(ScaleEndDetails details) {
@@ -1316,17 +1333,17 @@ class _ArtworkFullscreenViewerState extends State<_ArtworkFullscreenViewer>
     if (_currentScale > 1.01) return;
     final velocity = details.velocity.pixelsPerSecond;
     final flung = velocity.distance > _dismissVelocity;
-    if (flung || _drag.distance > _dismissDistance) {
+    if (flung || _drag.value.distance > _dismissDistance) {
       // Pop with the shared-element Hero intact so the image flies from wherever
       // the finger left it back to its spot in the artwork detail screen.
       Navigator.of(context).maybePop();
-    } else if (_drag != Offset.zero) {
+    } else if (_drag.value != Offset.zero) {
       _animateReset(velocity);
     }
   }
 
   void _animateReset([Offset velocity = Offset.zero]) {
-    final start = _drag;
+    final start = _drag.value;
     if (start == Offset.zero) return;
     final dist = start.distance;
     _motionUnit = start / dist;
@@ -1342,19 +1359,60 @@ class _ArtworkFullscreenViewerState extends State<_ArtworkFullscreenViewer>
   @override
   Widget build(BuildContext context) {
     final colors = context.mallowColors;
-    final topInset = MediaQuery.of(context).padding.top;
+    final topInset = MediaQuery.paddingOf(context).top;
     final fullRes = _fullResProvider;
-    final dragProgress = (_drag.distance / _dismissDistance).clamp(0.0, 1.0);
-    // Tilt toward the horizontal drag: clockwise (right) / counter-clockwise
-    // (left). Positive Transform.rotate angles read clockwise on screen.
-    final dragRotation = (_drag.dx / 1000).clamp(
-      -_maxDragRotation,
-      _maxDragRotation,
+    final interactiveArtwork = InteractiveViewer(
+      transformationController: _transformController,
+      minScale: 1,
+      maxScale: 5,
+      onInteractionUpdate: _onInteractionUpdate,
+      onInteractionEnd: _onInteractionEnd,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // Shared-element anchor: flies in from the inline
+          // detail image on open, and back to it on dismiss.
+          // A flick-to-dismiss keeps this Hero so the image
+          // transitions home rather than throwing off-screen.
+          Hero(
+            tag: widget.heroTag,
+            child: CachedNetworkImage(
+              imageUrl:
+                  _baseFallbackUrl ??
+                  MallowImage.cdnUrlForSize(
+                    widget.imageUrl,
+                    cdnSize: _artworkPosterBucket,
+                    fit: 'inside',
+                    quality: 100,
+                  ),
+              cacheManager: MallowImageCacheManager.instance,
+              memCacheWidth: _artworkPosterBucket,
+              fit: BoxFit.contain,
+              placeholder: (context, url) =>
+                  const Center(child: MallowLoadingIndicator()),
+              errorWidget: (context, url, error) {
+                // Retry on the asset's own gateway if the image
+                // service — not a takedown — is what failed.
+                _tryBaseFallback(url);
+                return const _ArtworkImagePlaceholder();
+              },
+            ),
+          ),
+          // Dropped the instant the viewer starts popping so the
+          // sharp original doesn't linger and fade out over the
+          // exit; the Hero below carries the CDN image home
+          // seamlessly, so there's no ghost and no flicker.
+          if (fullRes != null && !_popping)
+            TweenAnimationBuilder<double>(
+              tween: Tween<double>(begin: 0, end: 1),
+              duration: const Duration(milliseconds: 250),
+              builder: (context, opacity, child) =>
+                  Opacity(opacity: opacity, child: child),
+              child: Image(image: fullRes, fit: BoxFit.contain),
+            ),
+        ],
+      ),
     );
-    // The backdrop clears (dim + blur) as the artwork moves away from center,
-    // proportional to the drag; the route's fade finishes the clear on dismiss.
-    final overlayProgress = dragProgress;
-    final backdropBlur = 24 * (1 - overlayProgress);
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: Stack(
@@ -1362,96 +1420,63 @@ class _ArtworkFullscreenViewerState extends State<_ArtworkFullscreenViewer>
           // Blurred, dimmed backdrop. Taps that land outside the zoomed image
           // fall through here and dismiss the viewer (webapp click-outside
           // parity); the close button below is the guaranteed affordance.
+          // Keep the blur radius constant and fade the scrim alpha during drag
+          // instead of changing sigma every frame (which forces a fresh blur
+          // pass per drag pixel).
           Positioned.fill(
             child: GestureDetector(
               onTap: () => Navigator.of(context).maybePop(),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(
-                  sigmaX: backdropBlur,
-                  sigmaY: backdropBlur,
-                ),
-                child: ColoredBox(
-                  // Fades out as the artwork moves toward dismissal.
-                  color: colors.bgPrimary.withValues(
-                    alpha: 0.5 * (1 - overlayProgress),
-                  ),
-                ),
+              child: ValueListenableBuilder<Offset>(
+                valueListenable: _drag,
+                builder: (_, drag, _) {
+                  final dragProgress = (drag.distance / _dismissDistance).clamp(
+                    0.0,
+                    1.0,
+                  );
+                  final opacity = 1 - dragProgress;
+                  if (opacity <= 0.01) return const SizedBox.shrink();
+                  return Opacity(
+                    opacity: opacity,
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                      child: ColoredBox(
+                        color: colors.bgPrimary.withValues(alpha: 0.5),
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
           ),
-          // Pinch-to-zoom + pan, matching the webapp's 1×–5× zoom range. The
-          // fast 800-bucket CDN image renders first; the full-resolution
-          // original is fetched on the first pinch and cross-fades in on top
-          // once it finishes loading. Both use
-          // BoxFit.contain within the expanded stack, so they occupy the same
-          // rect and stay aligned across the swap and under zoom.
-          //
-          // The outer Transform follows the drag-to-dismiss gesture: when the
-          // image is at minimum zoom, a single-finger drag moves the whole
-          // viewer in any direction, tilts it toward the horizontal motion, and
-          // scales it slightly, so the artwork tracks the finger before it's
-          // released.
+          // Pinch-to-zoom + pan, matching the webapp's 1×–5× zoom range.
+          // Driven by _drag ValueNotifier so InteractiveViewer and Hero never
+          // rebuild during drag-to-dismiss or spring-back frames.
           Positioned.fill(
-            child: Transform.translate(
-              offset: _drag,
-              child: Transform.rotate(
-                angle: dragRotation,
-                child: Transform.scale(
-                  scale: 1 - 0.1 * dragProgress,
-                  child: InteractiveViewer(
-                    transformationController: _transformController,
-                    minScale: 1,
-                    maxScale: 5,
-                    onInteractionUpdate: _onInteractionUpdate,
-                    onInteractionEnd: _onInteractionEnd,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        // Shared-element anchor: flies in from the inline
-                        // detail image on open, and back to it on dismiss.
-                        // A flick-to-dismiss keeps this Hero so the image
-                        // transitions home rather than throwing off-screen.
-                        Hero(
-                          tag: widget.heroTag,
-                          child: CachedNetworkImage(
-                            imageUrl:
-                                _baseFallbackUrl ??
-                                MallowImage.cdnUrlForSize(
-                                  widget.imageUrl,
-                                  cdnSize: _artworkPosterBucket,
-                                  fit: 'inside',
-                                  quality: 100,
-                                ),
-                            cacheManager: MallowImageCacheManager.instance,
-                            memCacheWidth: _artworkPosterBucket,
-                            fit: BoxFit.contain,
-                            placeholder: (context, url) =>
-                                const Center(child: MallowLoadingIndicator()),
-                            errorWidget: (context, url, error) {
-                              // Retry on the asset's own gateway if the image
-                              // service — not a takedown — is what failed.
-                              _tryBaseFallback(url);
-                              return const _ArtworkImagePlaceholder();
-                            },
-                          ),
-                        ),
-                        // Dropped the instant the viewer starts popping so the
-                        // sharp original doesn't linger and fade out over the
-                        // exit; the Hero below carries the CDN image home
-                        // seamlessly, so there's no ghost and no flicker.
-                        if (fullRes != null && !_popping)
-                          TweenAnimationBuilder<double>(
-                            tween: Tween<double>(begin: 0, end: 1),
-                            duration: const Duration(milliseconds: 250),
-                            builder: (context, opacity, child) =>
-                                Opacity(opacity: opacity, child: child),
-                            child: Image(image: fullRes, fit: BoxFit.contain),
-                          ),
-                      ],
+            child: ValueListenableBuilder<Offset>(
+              valueListenable: _drag,
+              child: interactiveArtwork,
+              builder: (_, drag, child) {
+                final dragProgress = (drag.distance / _dismissDistance).clamp(
+                  0.0,
+                  1.0,
+                );
+                // Tilt toward the horizontal drag: clockwise (right) /
+                // counter-clockwise (left).
+                final dragRotation = (drag.dx / 1000).clamp(
+                  -_maxDragRotation,
+                  _maxDragRotation,
+                );
+                return Transform.translate(
+                  offset: drag,
+                  child: Transform.rotate(
+                    angle: dragRotation,
+                    child: Transform.scale(
+                      scale: 1 - 0.1 * dragProgress,
+                      child: child,
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
           // Close affordance, mirroring the webapp's top-right X button.
@@ -1485,7 +1510,11 @@ class _ArtworkFullscreenViewerState extends State<_ArtworkFullscreenViewer>
               top: topInset,
               left: 0,
               right: 0,
-              child: _MediaLoadingBar(progress: _fullResProgress),
+              child: ValueListenableBuilder<double?>(
+                valueListenable: _fullResProgress,
+                builder: (_, progress, _) =>
+                    _MediaLoadingBar(progress: progress),
+              ),
             ),
         ],
       ),
@@ -1588,13 +1617,19 @@ class _ArtworkVideoFullscreenViewer extends StatefulWidget {
 
 class _ArtworkVideoFullscreenViewerState
     extends State<_ArtworkVideoFullscreenViewer> {
-  Offset _drag = Offset.zero;
+  final ValueNotifier<Offset> _drag = ValueNotifier<Offset>(Offset.zero);
 
   static const double _dismissDistance = 140;
   static const double _dismissVelocity = 800;
 
+  @override
+  void dispose() {
+    _drag.dispose();
+    super.dispose();
+  }
+
   /// Play/pause and mute act straight on the shared controller and hold no
-  /// copy of its state — [build] listens to the controller instead, so the
+  /// copy of its state — the controls listen to the controller instead, so the
   /// icons here and the inline row's can never disagree about one player.
   /// Reduce Motion needs no handling either: nothing starts playback here, so
   /// a video paused inline opens paused, under a control that reads "Play".
@@ -1608,56 +1643,75 @@ class _ArtworkVideoFullscreenViewerState
     c.setVolume(c.value.volume == 0 ? 1 : 0);
   }
 
-  void _onPanUpdate(DragUpdateDetails d) => setState(() => _drag += d.delta);
+  void _onPanUpdate(DragUpdateDetails d) => _drag.value = _drag.value + d.delta;
 
   void _onPanEnd(DragEndDetails d) {
     final flung = d.velocity.pixelsPerSecond.dy.abs() > _dismissVelocity;
-    if (flung || _drag.distance > _dismissDistance) {
+    if (flung || _drag.value.distance > _dismissDistance) {
       Navigator.of(context).maybePop();
     } else {
-      setState(() => _drag = Offset.zero);
+      _drag.value = Offset.zero;
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.mallowColors;
-    final topInset = MediaQuery.of(context).padding.top;
-    final dragProgress = (_drag.distance / _dismissDistance).clamp(0.0, 1.0);
+    final padding = MediaQuery.paddingOf(context);
+    final topInset = padding.top;
+    final bottomInset = padding.bottom;
+    final videoSurface = Center(
+      child: AspectRatio(
+        aspectRatio: widget.controller.value.aspectRatio,
+        child: VideoPlayer(widget.controller),
+      ),
+    );
     // The maximize control that opens this route only exists over a live
     // player, so there is nothing to load and no loading state to show: the
     // first frame here is the frame the inline player was already on.
-    return ValueListenableBuilder<VideoPlayerValue>(
-      valueListenable: widget.controller,
-      builder: (context, video, _) => Scaffold(
-        backgroundColor: colors.bgPrimary.withValues(
-          alpha: 1 - 0.5 * dragProgress,
-        ),
-        body: Stack(
-          children: [
-            Positioned.fill(
-              child: GestureDetector(
-                onTap: () => Navigator.of(context).maybePop(),
-                onVerticalDragUpdate: _onPanUpdate,
-                onVerticalDragEnd: _onPanEnd,
-                child: Transform.translate(
-                  offset: _drag,
-                  child: Center(
-                    child: AspectRatio(
-                      aspectRatio: video.aspectRatio,
-                      child: VideoPlayer(widget.controller),
-                    ),
+    // Scope ValueListenableBuilder to the bottom play/mute controls so playback
+    // position ticks don't rebuild the entire Scaffold and VideoPlayer.
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: ValueListenableBuilder<Offset>(
+              valueListenable: _drag,
+              builder: (_, drag, _) {
+                final dragProgress = (drag.distance / _dismissDistance).clamp(
+                  0.0,
+                  1.0,
+                );
+                return ColoredBox(
+                  color: colors.bgPrimary.withValues(
+                    alpha: 1 - 0.5 * dragProgress,
                   ),
-                ),
+                );
+              },
+            ),
+          ),
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: () => Navigator.of(context).maybePop(),
+              onVerticalDragUpdate: _onPanUpdate,
+              onVerticalDragEnd: _onPanEnd,
+              child: ValueListenableBuilder<Offset>(
+                valueListenable: _drag,
+                child: videoSurface,
+                builder: (_, drag, child) =>
+                    Transform.translate(offset: drag, child: child),
               ),
             ),
-            // Play/pause + mute controls, centered along the bottom.
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom:
-                  MediaQuery.of(context).padding.bottom + MallowTheme.spacing26,
-              child: Row(
+          ),
+          // Play/pause + mute controls, centered along the bottom.
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: bottomInset + MallowTheme.spacing26,
+            child: ValueListenableBuilder<VideoPlayerValue>(
+              valueListenable: widget.controller,
+              builder: (_, video, _) => Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   _fsControl(
@@ -1680,31 +1734,31 @@ class _ArtworkVideoFullscreenViewerState
                 ],
               ),
             ),
-            Positioned(
-              top: topInset + MallowTheme.spacing12,
-              right: MallowTheme.spacing20,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => Navigator.of(context).maybePop(),
-                child: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: colors.bgPrimary,
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: colors.shadow.withValues(alpha: 0.16),
-                        offset: const Offset(0, 4),
-                        blurRadius: 24,
-                      ),
-                    ],
-                  ),
-                  child: Icon(Icons.close, size: 20, color: colors.textPrimary),
+          ),
+          Positioned(
+            top: topInset + MallowTheme.spacing12,
+            right: MallowTheme.spacing20,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => Navigator.of(context).maybePop(),
+              child: Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: colors.bgPrimary,
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                      color: colors.shadow.withValues(alpha: 0.16),
+                      offset: const Offset(0, 4),
+                      blurRadius: 24,
+                    ),
+                  ],
                 ),
+                child: Icon(Icons.close, size: 20, color: colors.textPrimary),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1780,6 +1834,12 @@ class _ArtworkHtmlFullscreenViewer extends StatelessWidget {
         : Center(
             child: MallowNetworkImage(
               imageUrl: imageUrl,
+              cdnUrlOverride: MallowImage.cdnUrlForSize(
+                imageUrl,
+                cdnSize: _artworkPosterBucket,
+                fit: 'inside',
+                quality: 100,
+              ),
               logicalSize: MediaQuery.sizeOf(context).width,
               cdnFit: 'inside',
               fit: BoxFit.contain,
@@ -1930,6 +1990,12 @@ class _ArtworkModelFullscreenViewerState
         : Center(
             child: MallowNetworkImage(
               imageUrl: widget.imageUrl,
+              cdnUrlOverride: MallowImage.cdnUrlForSize(
+                widget.imageUrl,
+                cdnSize: _artworkPosterBucket,
+                fit: 'inside',
+                quality: 100,
+              ),
               logicalSize: MediaQuery.sizeOf(context).width,
               cdnFit: 'inside',
               fit: BoxFit.contain,

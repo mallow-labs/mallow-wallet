@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mallow_api/mallow_api.dart' as api;
 import 'package:mallow_wallet/features/notifications/screens/notifications_screen.dart';
+import 'package:mallow_wallet/shared/utils/notification_link.dart';
 
 const _solMint = 'So11111111111111111111111111111111111111112';
 
@@ -256,6 +257,188 @@ void main() {
         'createdAt': DateTime.utc(2026).toIso8601String(),
       });
       expect(item.type, api.NotificationType.unknown);
+    });
+  });
+
+  // WHY: the backend renders the push for a received transfer, and this row
+  // is the same notification read later in the app. The two must say the same
+  // thing, so each sentence below is worded as the push is. A shortened
+  // address is the one difference: the push joins its ends with three full
+  // stops ("SENDE...ZZZZZ"), the app with its own ellipsis character
+  // ("SENDE…ZZZZZ"), and what is pinned here is the app's.
+  group('received transfers', () {
+    const senderAddress = 'SENDERaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaZZZZZ';
+
+    Map<String, dynamic> token({String? sender, Map<String, dynamic>? user}) =>
+        {
+          'chain': 'solana',
+          'recipient': 'RECIPIENT',
+          'kind': 'token',
+          'amount': '25000000',
+          'currencyMint': 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+          'amountText': '25 USDC',
+          'sender': ?sender,
+          'senderUser': ?user,
+        };
+
+    NotificationContents contentsOf(Map<String, dynamic> data) =>
+        NotificationContentHelper.getContents(
+          api.NotificationType.assetReceived,
+          data,
+        );
+
+    test('wire value 53 decodes to assetReceived', () {
+      final item = api.NotificationItem.fromJson({
+        'id': 1,
+        'type': 53,
+        'data': token(),
+        'createdAt': DateTime.utc(2026).toIso8601String(),
+      });
+      expect(item.type, api.NotificationType.assetReceived);
+    });
+
+    test('the two backend types before it still decode to unknown', () {
+      // 51 and 52 have no row in this build. Giving 53 a name must not shift
+      // either of them onto it.
+      for (final type in [51, 52]) {
+        final item = api.NotificationItem.fromJson({
+          'id': 1,
+          'type': type,
+          'data': <String, dynamic>{},
+          'createdAt': DateTime.utc(2026).toIso8601String(),
+        });
+        expect(item.type, api.NotificationType.unknown);
+      }
+    });
+
+    test('a token names the amount as the backend formatted it', () {
+      final contents = contentsOf(
+        token(sender: senderAddress, user: _user('sender')),
+      );
+      expect(contents.title, 'Transfer received');
+      expect(contents.message, 'You received 25 USDC from @sender');
+    });
+
+    test('a sender profile with no username shows its address', () {
+      final contents = contentsOf(
+        token(
+          sender: senderAddress,
+          user: {
+            'addresses': ['PROFILEaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaZZZZZ'],
+          },
+        ),
+      );
+      expect(contents.message, 'You received 25 USDC from PROFI…ZZZZZ');
+    });
+
+    test('a sender with no profile shows the sending address', () {
+      final contents = contentsOf(token(sender: senderAddress));
+      expect(contents.message, 'You received 25 USDC from SENDE…ZZZZZ');
+    });
+
+    test('no single sender ends the sentence at what was received', () {
+      expect(contentsOf(token()).message, 'You received 25 USDC');
+      expect(
+        contentsOf(token(sender: '', user: {'username': ''})).message,
+        'You received 25 USDC',
+      );
+    });
+
+    test('a token row links nowhere, so a tap opens nothing', () {
+      final contents = contentsOf(token(sender: senderAddress));
+      expect(contents.linkPath, isNull);
+      expect(contents.linkLabel, isNull);
+      expect(contents.imageUrl, isNull);
+      expect(resolveNotificationLink(contents.linkPath), isNull);
+    });
+
+    test('a row that names its transaction says it opens the transfer', () {
+      // The tap opens the receiving wallet's activity on the transaction.
+      // There is still no link path: nothing here may resolve to the website.
+      final tokenRow = contentsOf({...token(), 'txId': 'TX1'});
+      expect(tokenRow.linkLabel, 'View transfer');
+      expect(tokenRow.linkPath, isNull);
+
+      final several = contentsOf({
+        'kind': 'multiple',
+        'count': 3,
+        'recipient': 'RECIPIENT',
+        'txId': 'TX1',
+      });
+      expect(several.linkLabel, 'View transfer');
+      expect(several.linkPath, isNull);
+    });
+
+    test('an artwork row opens the artwork, transaction or not', () {
+      final artwork = contentsOf({
+        'kind': 'nft',
+        'recipient': 'RECIPIENT',
+        'txId': 'TX1',
+        'nft': _nft(),
+      });
+      expect(artwork.linkLabel, 'View artwork');
+      expect(artwork.linkPath, '/artwork/MINT1');
+
+      // With no artwork to open, the transaction is what is left.
+      final unnamed = contentsOf({
+        'kind': 'nft',
+        'recipient': 'RECIPIENT',
+        'txId': 'TX1',
+      });
+      expect(unnamed.linkLabel, 'View transfer');
+      expect(unnamed.linkPath, isNull);
+    });
+
+    test('an artwork is named with its edition, pictured and linked', () {
+      final contents = contentsOf({
+        'chain': 'solana',
+        'recipient': 'RECIPIENT',
+        'kind': 'nft',
+        'sender': senderAddress,
+        'senderUser': _user('sender'),
+        'nft': _nft(editionNumber: 4),
+      });
+      expect(contents.title, 'Artwork received');
+      expect(contents.message, 'You received "Sunset #4" from @sender');
+      expect(contents.imageUrl, 'https://img/1.png');
+      expect(contents.linkPath, '/artwork/MINT1');
+      expect(contents.linkLabel, 'View artwork');
+      expect(resolveNotificationLink(contents.linkPath), '/artwork/MINT1');
+    });
+
+    test('an artwork with no sender and no image still renders', () {
+      final contents = contentsOf({
+        'kind': 'nft',
+        'nft': {'name': 'Sunset', 'mintAccount': 'MINT1'},
+      });
+      expect(contents.message, 'You received "Sunset"');
+      expect(contents.imageUrl, isNull);
+      expect(contents.linkPath, '/artwork/MINT1');
+    });
+
+    test('several assets are counted, with and without a sender', () {
+      final withSender = contentsOf({
+        'kind': 'multiple',
+        'count': 3,
+        'sender': senderAddress,
+      });
+      expect(withSender.title, 'Transfer received');
+      expect(withSender.message, 'You received 3 assets from SENDE…ZZZZZ');
+      expect(withSender.linkPath, isNull);
+      expect(resolveNotificationLink(withSender.linkPath), isNull);
+
+      final without = contentsOf({'kind': 'multiple', 'count': 3});
+      expect(without.message, 'You received 3 assets');
+    });
+
+    test('a payload missing its body keeps the title', () {
+      // Every body field is optional on the wire. The row must not print
+      // "null", and must not rebuild an amount the backend did not format.
+      expect(contentsOf({'kind': 'token', 'amount': '5'}).message, isNull);
+      expect(contentsOf({'kind': 'multiple'}).message, isNull);
+      expect(contentsOf({'kind': 'nft'}).message, isNull);
+      expect(contentsOf({'kind': 'nft'}).title, 'Artwork received');
+      expect(contentsOf(const {}).title, 'Transfer received');
     });
   });
 

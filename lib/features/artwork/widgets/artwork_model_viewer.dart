@@ -244,7 +244,7 @@ class _ArtworkModelViewerState extends State<ArtworkModelViewer>
   bool _started = false;
   bool _loaded = false;
   bool _failed = false;
-  double? _progress;
+  final ValueNotifier<double?> _progress = ValueNotifier<double?>(null);
   bool _routeCovered = false;
   bool _backgrounded = false;
   Timer? _stall;
@@ -310,6 +310,7 @@ class _ArtworkModelViewerState extends State<ArtworkModelViewer>
   void dispose() {
     _stall?.cancel();
     _release(keep: true);
+    _progress.dispose();
     WidgetsBinding.instance.removeObserver(this);
     browserPageRouteObserver.unsubscribe(this);
     super.dispose();
@@ -353,7 +354,7 @@ class _ArtworkModelViewerState extends State<ArtworkModelViewer>
     _controller = null;
     _started = false;
     _loaded = false;
-    _progress = null;
+    _progress.value = null;
     _newView();
   }
 
@@ -464,7 +465,7 @@ class _ArtworkModelViewerState extends State<ArtworkModelViewer>
         final value = message['value'];
         _armStall(attempt);
         if (value is num) {
-          setState(() => _progress = value.toDouble().clamp(0.0, 1.0));
+          _progress.value = value.toDouble().clamp(0.0, 1.0);
         }
       case 'load':
         if (_loaded) return;
@@ -497,9 +498,9 @@ class _ArtworkModelViewerState extends State<ArtworkModelViewer>
       _fail();
       return;
     }
+    _progress.value = null;
     setState(() {
       _source = direct;
-      _progress = null;
     });
     _loadSource(attempt);
   }
@@ -614,7 +615,11 @@ class _ArtworkModelViewerState extends State<ArtworkModelViewer>
             top: 0,
             left: 0,
             right: 0,
-            child: overlay(widget.progressBuilder!(_progress)),
+            child: ValueListenableBuilder<double?>(
+              valueListenable: _progress,
+              builder: (_, progress, _) =>
+                  overlay(widget.progressBuilder!(progress)),
+            ),
           ),
       ],
     );

@@ -33,7 +33,7 @@ enum AuctionStatus {
   complete,
 }
 
-/// Sort order for `POST /v2/offers/inbox`. `amount` sorts by the normalized
+/// Sort order for `POST /v3/offers/inbox`. `amount` sorts by the normalized
 /// `usdValue` server-side (raw atomic units aren't comparable across
 /// SOL/ETH/USDC).
 enum OffersInboxSort {
@@ -45,7 +45,7 @@ enum OffersInboxSort {
   amount,
 }
 
-/// Request body for `POST /v2/offers/inbox`. [owners] is every wallet address
+/// Request body for `POST /v3/offers/inbox`. [owners] is every wallet address
 /// in the session, so the feed aggregates received + placed across all of them.
 @freezed
 sealed class GetOffersInboxRequest with _$GetOffersInboxRequest {
@@ -60,7 +60,7 @@ sealed class GetOffersInboxRequest with _$GetOffersInboxRequest {
       _$GetOffersInboxRequestFromJson(json);
 }
 
-/// One row in the `/v2/offers/inbox` feed: a single active offer or bid the
+/// One row in the `/v3/offers/inbox` feed: a single active offer or bid the
 /// session is involved in, carrying enough artwork + actor context to render
 /// and act without a follow-up fetch.
 @freezed
@@ -172,7 +172,7 @@ sealed class AuctionBidRef with _$AuctionBidRef {
   factory AuctionBidRef.fromJson(Map<String, dynamic> json) => _$AuctionBidRefFromJson(json);
 }
 
-/// Paged response shape for `/v2/offers/inbox`.
+/// Paged response shape for `/v3/offers/inbox`.
 @freezed
 sealed class OffersInboxPage with _$OffersInboxPage {
   const factory OffersInboxPage({

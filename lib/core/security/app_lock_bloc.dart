@@ -67,6 +67,13 @@ sealed class AppLockState with _$AppLockState {
     @Default(false) bool biometricAttempting,
     @Default(0) int failedAttempts,
     DateTime? cooldownUntil,
+
+    /// Bumped on every refused PIN attempt, counted or not. A refusal that
+    /// changes nothing else (the PIN check could not run, or a try during a
+    /// cooldown that did not move it) would otherwise emit a state equal to
+    /// the current one, which the bloc drops: the lock screen would never hear
+    /// the answer and its keypad would stay disabled.
+    @Default(0) int pinAttempt,
   }) = AppLockStateLocked;
 
   /// App is unlocked.
@@ -206,16 +213,20 @@ class AppLockBloc extends Bloc<AppLockEvent, AppLockState> {
         // already decided which lock this user gets, and losing a counter
         // costs a cooldown tier — dropping it into the catch below would cost
         // them the lock screen they can actually answer.
-        final failedAttempts = await _bestEffortRead(
-          'read the failed-PIN counter',
-          _storage.loadFailedPinAttempts,
-          0,
-        );
-        final persistedCooldown = await _bestEffortRead<DateTime?>(
-          'read the PIN cooldown',
-          _storage.loadPinCooldownUntil,
-          null,
-        );
+        final lockoutReads = await Future.wait<Object?>([
+          _bestEffortRead(
+            'read the failed-PIN counter',
+            _storage.loadFailedPinAttempts,
+            0,
+          ),
+          _bestEffortRead<DateTime?>(
+            'read the PIN cooldown',
+            _storage.loadPinCooldownUntil,
+            null,
+          ),
+        ]);
+        final failedAttempts = lockoutReads[0] as int;
+        final persistedCooldown = lockoutReads[1] as DateTime?;
         final DateTime? cooldownUntil;
         if (persistedCooldown != null &&
             persistedCooldown.isAfter(DateTime.now())) {
@@ -275,6 +286,7 @@ class AppLockBloc extends Bloc<AppLockEvent, AppLockState> {
         currentState.copyWith(
           wrongPinAttempt: true,
           cooldownUntil: await _pinAttempts.boundCooldown(heldCooldown),
+          pinAttempt: currentState.pinAttempt + 1,
         ),
       );
       return;
@@ -301,6 +313,7 @@ class AppLockBloc extends Bloc<AppLockEvent, AppLockState> {
             wrongPinAttempt: true,
             failedAttempts: failedAttempts,
             cooldownUntil: cooldownUntil,
+            pinAttempt: currentState.pinAttempt + 1,
           ),
         );
       case PinCoolingDown(:final failedAttempts, :final until):
@@ -310,6 +323,7 @@ class AppLockBloc extends Bloc<AppLockEvent, AppLockState> {
             wrongPinAttempt: true,
             failedAttempts: failedAttempts,
             cooldownUntil: until,
+            pinAttempt: currentState.pinAttempt + 1,
           ),
         );
       case PinCheckUnavailable():
@@ -317,7 +331,12 @@ class AppLockBloc extends Bloc<AppLockEvent, AppLockState> {
         // the cooldown ladder for a store glitch would punish the user for it.
         // `wrongPinAttempt` is the only signal this state carries, so it is
         // what the lock screen shows.
-        emit(currentState.copyWith(wrongPinAttempt: true));
+        emit(
+          currentState.copyWith(
+            wrongPinAttempt: true,
+            pinAttempt: currentState.pinAttempt + 1,
+          ),
+        );
     }
   }
 

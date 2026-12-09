@@ -15,6 +15,7 @@ import '../crypto/wallet_manager.dart';
 import '../services/fee_config.dart';
 import '../services/priority_fee_service.dart';
 import '../services/tx_landed_slots.dart';
+import 'kept_alive_http.dart';
 import 'solana_pay_tags.dart';
 
 /// Result of a transaction simulation.
@@ -182,10 +183,39 @@ class SolanaRpcService {
     Uri.parse(_rpcUrl),
   );
 
+  /// Pooled HTTP client for raw JSON-RPC calls that bypass `_rpcClient`
+  /// (priority fee, parsed tx, compressed balances, signature status polling).
+  /// Reusing one kept-alive client avoids per-call TCP/TLS handshakes and
+  /// unclosed HttpClient leaks during 2s confirmation polling.
+  late final Dio _rawRpcDio = keptAliveDio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      sendTimeout: const Duration(seconds: 30),
+      receiveTimeout: const Duration(seconds: 30),
+      headers: _rpcHeaders,
+    ),
+  );
+
   late final RpcClient _rpcClient = RpcClient(
     _rpcUrl,
     customHeaders: _rpcHeaders,
   );
+
+  /// Mint program ownership (classic SPL vs Token-2022) is immutable on-chain.
+  /// Caching confirmed RPC hits avoids repeating `getAccountInfo(mint)` across
+  /// fee estimation, review, transfer, and settle flows.
+  final Map<String, TokenProgramType> _mintProgramCache = {};
+  static const _maxMintProgramCacheEntries = 512;
+
+  /// Rent exemption per data size is a protocol parameter that rarely changes.
+  final Map<int, int> _rentExemptionCache = {};
+  final Map<int, Future<int>> _rentExemptionInFlight = {};
+
+  /// Short-TTL cache for `getEpochInfo` (an epoch lasts ~2 days).
+  static const _epochCacheTtl = Duration(seconds: 60);
+  ({int epoch, int slotIndex, int slotsInEpoch, DateTime fetchedAt})?
+  _epochCache;
+  Future<({int epoch, int slotIndex, int slotsInEpoch})>? _epochInFlight;
 
   /// Get SOL balance for the current wallet in lamports.
   ///
@@ -281,7 +311,12 @@ class SolanaRpcService {
   /// Determines whether [mint] is owned by the classic SPL token program or
   /// the SPL-2022 program by inspecting the mint account's owner. Falls back
   /// to classic SPL on any lookup failure.
+  ///
+  /// Confirmed RPC hits are cached for the session (mint ownership is
+  /// immutable); errors are never cached so transient blips can recover.
   Future<TokenProgramType> getTokenProgramTypeForMint(String mint) async {
+    final cached = _mintProgramCache[mint];
+    if (cached != null) return cached;
     try {
       // base64 required: a Token-2022 mint with extensions exceeds 128 bytes,
       // which the RPC default (base58) rejects — the very mints this detects.
@@ -291,8 +326,15 @@ class SolanaRpcService {
         mint,
         encoding: Encoding.base64,
       );
-      if (info.value?.owner == Token2022Program.programId) {
-        return TokenProgramType.token2022Program;
+      if (info.value != null) {
+        final program = info.value!.owner == Token2022Program.programId
+            ? TokenProgramType.token2022Program
+            : TokenProgramType.tokenProgram;
+        _mintProgramCache[mint] = program;
+        if (_mintProgramCache.length > _maxMintProgramCacheEntries) {
+          _mintProgramCache.remove(_mintProgramCache.keys.first);
+        }
+        return program;
       }
     } catch (_) {}
     return TokenProgramType.tokenProgram;
@@ -394,15 +436,14 @@ class SolanaRpcService {
   /// Compile [message] into a base64-encoded *unsigned* transaction (with
   /// placeholder signatures), ready for [TransactionExecutor] / signSendConfirm
   /// to sign and broadcast. Mirrors the placeholder compilation used by
-  /// [simulateMessage]. The blockhash is set here but signSendConfirm refreshes
-  /// it client-side before signing, since the tx carries no pre-attached
-  /// signature.
+  /// [simulateMessage]. Uses [_placeholderBlockhash] because `signSendConfirm`
+  /// always refreshes the blockhash client-side before signing an unsigned tx,
+  /// saving a redundant `getLatestBlockhash` RPC round-trip on every build.
   Future<String> buildUnsignedTxBase64(Message message) async {
-    final blockhash = await getLatestBlockhash();
     final payerAddress = await _walletManager.getAddress();
     final feePayer = Ed25519HDPublicKey.fromBase58(payerAddress);
     final compiledMessage = message.compile(
-      recentBlockhash: blockhash,
+      recentBlockhash: _placeholderBlockhash,
       feePayer: feePayer,
     );
     final placeholders = List.generate(
@@ -483,16 +524,18 @@ class SolanaRpcService {
     required String tokenMint,
     required int amount,
     SolanaPayTags tags = const SolanaPayTags(),
+    OwnedTokenAccount? preResolvedHolding,
+    bool? preResolvedDestAtaExists,
+    int? preSimulatedUnits,
   }) async {
     final sourceAddress = await _walletManager.getAddress();
     final sourceKey = Ed25519HDPublicKey.fromBase58(sourceAddress);
     final destinationKey = Ed25519HDPublicKey.fromBase58(destination);
     final mintKey = Ed25519HDPublicKey.fromBase58(tokenMint);
 
-    final holding = await requireOwnedTokenAccount(
-      owner: sourceAddress,
-      mint: tokenMint,
-    );
+    final holding =
+        preResolvedHolding ??
+        await requireOwnedTokenAccount(owner: sourceAddress, mint: tokenMint);
     final tokenProgramType = holding.program;
     final sourceAta = Ed25519HDPublicKey.fromBase58(holding.address);
 
@@ -509,13 +552,16 @@ class SolanaRpcService {
 
     // base64 required: base58 (the RPC default) rejects the 165-byte token
     // account, so an existing destination ATA would fail this existence check.
-    final destAtaInfo = await _rpcClient.getAccountInfo(
-      destinationAta.toBase58(),
-      encoding: Encoding.base64,
-    );
-    if (destAtaInfo.value == null) {
+    final destAtaExists =
+        preResolvedDestAtaExists ??
+        (await _rpcClient.getAccountInfo(
+              destinationAta.toBase58(),
+              encoding: Encoding.base64,
+            )).value !=
+            null;
+    if (!destAtaExists) {
       instructions.add(
-        AssociatedTokenAccountInstruction.createAccount(
+        AssociatedTokenAccountInstruction.createAccountIdempotent(
           funder: sourceKey,
           address: destinationAta,
           owner: destinationKey,
@@ -541,7 +587,10 @@ class SolanaRpcService {
     // compute-budget instructions so the transfer competes for block space.
     // The simulation also sizes the budget around the optional ATA creation,
     // which is the expensive half of this transaction.
-    final prefix = await buildComputeBudgetPrefix(instructions: instructions);
+    final prefix = await buildComputeBudgetPrefix(
+      instructions: instructions,
+      preSimulatedUnits: preSimulatedUnits,
+    );
 
     return buildUnsignedTxBase64(
       Message(instructions: [...prefix, ...instructions]),
@@ -575,28 +624,6 @@ class SolanaRpcService {
       tokenProgramType: tokenProgramType,
     );
     return ata.toBase58();
-  }
-
-  /// Parse the token balance (base units) from a returned [account] when it's
-  /// an SPL / Token-2022 token account. The base layout is identical for both
-  /// programs — the `amount` is a little-endian u64 at byte offset 64 — and
-  /// Token-2022 extensions only append trailing bytes, so the offset holds
-  /// regardless. Returns null for non-token accounts so callers can tell
-  /// "not a token account" apart from a zero balance.
-  static int? _parseTokenAccountAmount(Account account) {
-    const tokenProgramId = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
-    const token2022ProgramId = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
-    if (account.owner != tokenProgramId &&
-        account.owner != token2022ProgramId) {
-      return null;
-    }
-    final data = account.data;
-    if (data is! BinaryAccountData) return null;
-    final bytes = data.data;
-    if (bytes.length < 72) return null;
-    return ByteData.sublistView(
-      Uint8List.fromList(bytes),
-    ).getUint64(64, Endian.little);
   }
 
   /// The wallet's live token account for [mint]: its address, the token
@@ -792,21 +819,47 @@ class SolanaRpcService {
     data: ByteArray(const [26, 4]),
   );
 
-  /// Current epoch number (`getEpochInfo`).
-  Future<int> getCurrentEpoch() async =>
-      (await _rpcClient.getEpochInfo()).epoch;
+  /// Current epoch number (`getEpochInfo`), backed by the 60s epoch cache.
+  Future<int> getCurrentEpoch() async => (await getEpochProgress()).epoch;
 
   /// Current epoch progress (`getEpochInfo`): epoch number plus how far through
   /// the epoch we are (slots), for the staking unstake countdown / progress
-  /// card. Returned as a record so the solana DTO stays encapsulated here.
+  /// card. Cached for 60s with in-flight deduplication so concurrent or
+  /// back-to-back staking reads share one RPC call.
   Future<({int epoch, int slotIndex, int slotsInEpoch})>
   getEpochProgress() async {
-    final info = await _rpcClient.getEpochInfo();
-    return (
-      epoch: info.epoch,
-      slotIndex: info.slotIndex,
-      slotsInEpoch: info.slotsInEpoch,
-    );
+    final cached = _epochCache;
+    if (cached != null &&
+        DateTime.now().difference(cached.fetchedAt) < _epochCacheTtl) {
+      return (
+        epoch: cached.epoch,
+        slotIndex: cached.slotIndex,
+        slotsInEpoch: cached.slotsInEpoch,
+      );
+    }
+    final inFlight = _epochInFlight;
+    if (inFlight != null) return inFlight;
+
+    final future =
+        () async {
+          final info = await _rpcClient.getEpochInfo();
+          final record = (
+            epoch: info.epoch,
+            slotIndex: info.slotIndex,
+            slotsInEpoch: info.slotsInEpoch,
+          );
+          _epochCache = (
+            epoch: record.epoch,
+            slotIndex: record.slotIndex,
+            slotsInEpoch: record.slotsInEpoch,
+            fetchedAt: DateTime.now(),
+          );
+          return record;
+        }().whenComplete(() {
+          _epochInFlight = null;
+        });
+    _epochInFlight = future;
+    return future;
   }
 
   /// Generic `getProgramAccounts` passthrough.
@@ -927,9 +980,11 @@ class SolanaRpcService {
   Future<List<Instruction>> buildComputeBudgetPrefix({
     required List<Instruction> instructions,
     List<AddressLookupTableAccount> addressLookupTableAccounts = const [],
+    int? preSimulatedUnits,
   }) async => (await planComputeBudget(
     instructions: instructions,
     addressLookupTableAccounts: addressLookupTableAccounts,
+    preSimulatedUnits: preSimulatedUnits,
   )).instructions;
 
   /// [buildComputeBudgetPrefix]'s prefix *plus the numbers behind it*, so a
@@ -945,11 +1000,25 @@ class SolanaRpcService {
     required List<Instruction> instructions,
     List<AddressLookupTableAccount> addressLookupTableAccounts = const [],
     bool alwaysSetUnitLimit = false,
+    int? preSimulatedUnits,
   }) async {
-    final simulatedUnits = await estimateComputeUnits(
-      instructions: instructions,
-      addressLookupTableAccounts: addressLookupTableAccounts,
-    );
+    // Plain System Program transfers (no memo or other programs) deterministically
+    // use < 1,000 CU, which [resolveComputeBudget] always floors to
+    // [_minComputeUnits]. Skipping the simulation saves one RPC round-trip on
+    // every plain native SOL transfer and Max tap.
+    final isPlainSystemOnly =
+        instructions.isNotEmpty &&
+        instructions.every(
+          (ix) => ix.programId.toBase58() == SystemProgram.programId,
+        );
+    final simulatedUnits =
+        preSimulatedUnits ??
+        (isPlainSystemOnly
+            ? _minComputeUnits
+            : await estimateComputeUnits(
+                instructions: instructions,
+                addressLookupTableAccounts: addressLookupTableAccounts,
+              ));
     final computeBudget = resolveComputeBudget(simulatedUnits);
 
     int? recommended;
@@ -1048,9 +1117,8 @@ class SolanaRpcService {
   ) async {
     if (_rpcUrl.contains('devnet')) return null;
     try {
-      final response = await Dio().post<Map<String, dynamic>>(
+      final response = await _rawRpcDio.post<Map<String, dynamic>>(
         _rpcUrl,
-        options: Options(headers: _rpcHeaders),
         data: {
           'jsonrpc': '2.0',
           'id': 'priority-fee',
@@ -1102,17 +1170,15 @@ class SolanaRpcService {
   /// Compile [message] into a base64-encoded *unsigned* **v0** transaction
   /// (with placeholder signatures) — the versioned-tx counterpart of
   /// [buildUnsignedTxBase64], for txs that reference address lookup tables.
+  /// Uses [_placeholderBlockhash] because `signSendConfirm` refreshes it before
+  /// signing.
   Future<String> buildUnsignedV0TxBase64(
     Message message, {
     List<AddressLookupTableAccount> addressLookupTableAccounts = const [],
-  }) async {
-    final blockhash = await getLatestBlockhash();
-    return _encodePlaceholderV0Tx(
-      instructions: message.instructions,
-      addressLookupTableAccounts: addressLookupTableAccounts,
-      recentBlockhash: blockhash,
-    );
-  }
+  }) => _encodePlaceholderV0Tx(
+    instructions: message.instructions,
+    addressLookupTableAccounts: addressLookupTableAccounts,
+  );
 
   /// Compile [instructions] to a v0 message and encode with placeholder
   /// signatures. Uses [_placeholderBlockhash] unless a real one is given —
@@ -1171,9 +1237,8 @@ class SolanaRpcService {
   /// the confirmation the transaction flows act on by ~13 seconds.
   Future<Map<String, dynamic>?> getTransactionJson(String signature) async {
     try {
-      final response = await Dio().post<Map<String, dynamic>>(
+      final response = await _rawRpcDio.post<Map<String, dynamic>>(
         _rpcUrl,
-        options: Options(headers: _rpcHeaders),
         data: {
           'jsonrpc': '2.0',
           'id': 'get-transaction',
@@ -1212,9 +1277,8 @@ class SolanaRpcService {
     required String mint,
   }) async {
     try {
-      final response = await Dio().post<Map<String, dynamic>>(
+      final response = await _rawRpcDio.post<Map<String, dynamic>>(
         _rpcUrl,
-        options: Options(headers: _rpcHeaders),
         data: {
           'jsonrpc': '2.0',
           'id': 'compressed-token-balances',
@@ -1278,15 +1342,8 @@ class SolanaRpcService {
     String signature, {
     required bool searchTransactionHistory,
   }) async {
-    final response = await Dio().post<Map<String, dynamic>>(
+    final response = await _rawRpcDio.post<Map<String, dynamic>>(
       _rpcUrl,
-      options: Options(
-        headers: _rpcHeaders,
-        // Matches RpcClient's default timeout — a poll that hangs forever
-        // would outlive awaitConfirmationOrThrow's maxWait cap.
-        sendTimeout: const Duration(seconds: 30),
-        receiveTimeout: const Duration(seconds: 30),
-      ),
       data: {
         'jsonrpc': '2.0',
         'id': 'get-signature-statuses',
@@ -1500,9 +1557,25 @@ class SolanaRpcService {
   /// enough to be cheap and far finer than the ~60–90 s a blockhash lives.
   static const int _expiryProbeEveryNPolls = 5;
 
-  /// Get the minimum balance required for rent exemption.
+  /// Get the minimum balance required for rent exemption (cached per
+  /// [dataSize] for the session with in-flight deduplication).
   Future<int> getMinimumBalanceForRentExemption(int dataSize) async {
-    return _rpcClient.getMinimumBalanceForRentExemption(dataSize);
+    final cached = _rentExemptionCache[dataSize];
+    if (cached != null) return cached;
+    final inFlight = _rentExemptionInFlight[dataSize];
+    if (inFlight != null) return inFlight;
+
+    final future = _rpcClient
+        .getMinimumBalanceForRentExemption(dataSize)
+        .then((value) {
+          _rentExemptionCache[dataSize] = value;
+          return value;
+        })
+        .whenComplete(() {
+          _rentExemptionInFlight.remove(dataSize);
+        });
+    _rentExemptionInFlight[dataSize] = future;
+    return future;
   }
 
   /// Check if the RPC endpoint is healthy.
@@ -1545,11 +1618,12 @@ class SolanaRpcService {
     List<String> inspectAccounts = const [],
   }) async {
     try {
-      final blockhash = await getLatestBlockhash();
+      // simulateEncodedTransaction sets replaceRecentBlockhash: true, so a
+      // placeholder blockhash avoids an unnecessary getLatestBlockhash RTT.
       final payerAddress = await _walletManager.getAddress();
       final feePayer = Ed25519HDPublicKey.fromBase58(payerAddress);
       final compiledMessage = message.compile(
-        recentBlockhash: blockhash,
+        recentBlockhash: _placeholderBlockhash,
         feePayer: feePayer,
       );
       // 64-byte zero signatures, one per required signer. Signature bytes
@@ -1595,65 +1669,83 @@ class SolanaRpcService {
     final inspectUrl = kDebugMode
         ? _inspectorUrl(_messageBytesOf(base64Decode(encodedTransaction)))
         : null;
-    Future<TransactionStatusResult> simulate(List<String> addresses) =>
-        _rpcClient.simulateTransaction(
-          encodedTransaction,
-          commitment: Commitment.confirmed,
-          replaceRecentBlockhash: true,
-          accounts: addresses.isEmpty
-              ? null
-              : SimulateTransactionAccounts(
-                  encoding: Encoding.base64,
-                  addresses: addresses,
-                ),
-        );
-
+    // Uses `_rawRpcDio` directly instead of `_rpcClient.simulateTransaction`:
+    // when a simulated tx fails, Solana returns `accounts: [null]`, which the
+    // SDK's DTO rejects with a TypeError — previously forcing a duplicate
+    // simulation RPC call just to read the program error.
     try {
-      TransactionStatusResult result;
-      try {
-        result = await simulate(inspectAccounts);
-      } on TypeError {
-        // When the simulated tx fails, the RPC returns `accounts: [null]`
-        // (no post-execution state), which the SDK's TransactionStatus
-        // decoder can't handle — it casts every entry non-null and throws.
-        // Retry without inspection so the real program error surfaces
-        // instead of the decode TypeError.
-        if (inspectAccounts.isEmpty) rethrow;
-        result = await simulate(const []);
+      final response = await _rawRpcDio.post<Map<String, dynamic>>(
+        _rpcUrl,
+        data: {
+          'jsonrpc': '2.0',
+          'id': 'simulate-transaction',
+          'method': 'simulateTransaction',
+          'params': [
+            encodedTransaction,
+            {
+              'encoding': 'base64',
+              'commitment': 'confirmed',
+              'replaceRecentBlockhash': true,
+              if (inspectAccounts.isNotEmpty)
+                'accounts': {
+                  'encoding': 'base64',
+                  'addresses': inspectAccounts,
+                },
+            },
+          ],
+        },
+      );
+      final body = response.data;
+      final rpcError = body?['error'];
+      if (rpcError != null) {
+        throw Exception('simulateTransaction RPC error: $rpcError');
+      }
+      final status =
+          (body?['result'] as Map<String, dynamic>?)?['value']
+              as Map<String, dynamic>?;
+      if (status == null) {
+        throw const FormatException('Missing simulateTransaction result value');
       }
 
-      final status = result.value;
       // Pair returned accounts back to the requested addresses by index —
-      // the RPC preserves request order.
+      // the RPC preserves request order and returns null for missing/failed
+      // entries.
       final lamportsByAddress = <String, int>{};
       final tokenAmountsByAddress = <String, int>{};
-      final returnedAccounts = status.accounts;
-      if (returnedAccounts != null) {
+      final returnedAccounts = status['accounts'];
+      if (returnedAccounts is List) {
         for (
           var i = 0;
           i < inspectAccounts.length && i < returnedAccounts.length;
           i++
         ) {
-          final account = returnedAccounts[i];
-          lamportsByAddress[inspectAccounts[i]] = account.lamports;
-          final tokenAmount = _parseTokenAccountAmount(account);
+          final entry = returnedAccounts[i];
+          if (entry is! Map) continue;
+          final lamports = entry['lamports'];
+          if (lamports is num) {
+            lamportsByAddress[inspectAccounts[i]] = lamports.toInt();
+          }
+          final tokenAmount = _parseRawTokenAccountAmount(entry);
           if (tokenAmount != null) {
             tokenAmountsByAddress[inspectAccounts[i]] = tokenAmount;
           }
         }
       }
 
-      if (status.err != null) {
-        // Extract error message
-        final errorStr = _parseSimulationError(status.err);
+      final logs = (status['logs'] as List?)?.map((e) => '$e').toList();
+      final unitsConsumed = (status['unitsConsumed'] as num?)?.toInt();
+      final err = status['err'];
+
+      if (err != null) {
+        final errorStr = _parseSimulationError(err);
         if (inspectUrl != null) {
           _debugPrintInspectUrl('[RPC] simulate failed — inspect:', inspectUrl);
         }
         return SimulationResult(
           success: false,
           error: errorStr,
-          logs: status.logs,
-          unitsConsumed: status.unitsConsumed,
+          logs: logs,
+          unitsConsumed: unitsConsumed,
           inspectedAccountLamports: lamportsByAddress,
           inspectedAccountTokenAmounts: tokenAmountsByAddress,
         );
@@ -1661,8 +1753,8 @@ class SolanaRpcService {
 
       return SimulationResult(
         success: true,
-        logs: status.logs,
-        unitsConsumed: status.unitsConsumed,
+        logs: logs,
+        unitsConsumed: unitsConsumed,
         inspectedAccountLamports: lamportsByAddress,
         inspectedAccountTokenAmounts: tokenAmountsByAddress,
       );
@@ -1674,6 +1766,32 @@ class SolanaRpcService {
         success: false,
         error: 'Simulation request failed: $e',
       );
+    }
+  }
+
+  /// Parse the token balance (base units) from a raw JSON-RPC `accounts[]`
+  /// entry when it is an SPL / Token-2022 token account.
+  static int? _parseRawTokenAccountAmount(Map<dynamic, dynamic> account) {
+    const tokenProgramId = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+    const token2022ProgramId = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+    final owner = account['owner'];
+    if (owner != tokenProgramId && owner != token2022ProgramId) {
+      return null;
+    }
+    final data = account['data'];
+    String? base64Data;
+    if (data is List && data.isNotEmpty && data.first is String) {
+      base64Data = data.first as String;
+    } else if (data is String) {
+      base64Data = data;
+    }
+    if (base64Data == null || base64Data.isEmpty) return null;
+    try {
+      final bytes = base64Decode(base64Data);
+      if (bytes.length < 72) return null;
+      return ByteData.sublistView(bytes).getUint64(64, Endian.little);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -1703,20 +1821,20 @@ class SolanaRpcService {
   }) async {
     int? pre;
     if (address != null && address.isNotEmpty) {
-      try {
+      if (requirePreBalance) {
         pre = await getBalanceForAddress(address);
-      } catch (_) {
-        // Pre-balance unavailable (RPC blip) — still simulate, just without
-        // a delta. Matches the burn-flow tolerance the market bloc relied on.
-        if (requirePreBalance) rethrow;
-        pre = null;
+      } else {
+        try {
+          pre = await getBalanceForAddress(address);
+        } catch (_) {
+          pre = null;
+        }
       }
     }
 
-    final inspect = pre != null ? [address!] : const <String>[];
+    final inspect = pre != null ? <String>[address!] : const <String>[];
     final result = await simulate(inspect);
-
-    final post = pre != null ? result.inspectedAccountLamports[address!] : null;
+    final post = pre != null ? result.inspectedAccountLamports[address] : null;
     final delta = (result.success && pre != null && post != null)
         ? post - pre
         : null;

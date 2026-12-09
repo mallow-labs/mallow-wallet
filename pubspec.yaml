@@ -1,7 +1,7 @@
 name: mallow_wallet
 description: "mallow wallet - Art-first mobile wallet for Solana, Ethereum, and Tezos"
 publish_to: 'none'
-version: 0.19.0+29
+version: 1.0.0+35
 
 environment:
   # Floors track pubspec.lock's resolved `sdks:` block. app_settings 8.x pulled
@@ -68,7 +68,6 @@ dependencies:
   # UI
   cached_network_image: ^3.4.1
   flutter_cache_manager: ^3.4.1
-  flutter_staggered_grid_view: ^0.7.0
   flutter_svg: ^2.0.16
   flutter_inappwebview: 6.2.0-beta.3
   public_suffix: 3.0.0
@@ -82,6 +81,7 @@ dependencies:
   # Media Playback (Cast feature)
   video_player: ^2.9.2
   chewie: ^1.8.5
+
   visibility_detector: ^0.4.0+2
   # Holds the screen awake for the duration of a cast session (see
   # CastAwakeGuard). Already resolved as a transitive dep of chewie; promoted
@@ -206,6 +206,9 @@ dev_dependencies:
   # artwork detail media can be in — a running player and a source that never
   # opened — are reachable without a device.
   video_player_platform_interface: ^6.6.0
+  # Lets a test stand in for the platform's Google sign-in, to check that each
+  # Android request carries a fresh nonce.
+  google_sign_in_platform_interface: ^3.1.0
   integration_test:
     sdk: flutter
   
@@ -245,7 +248,6 @@ flutter:
     - assets/data/browser_sites.json
     - assets/model_viewer/
     - assets/fonts/
-
   fonts:
     - family: Geist
       fonts:
@@ -257,7 +259,6 @@ flutter:
           weight: 600
         - asset: assets/fonts/Geist-Bold.ttf
           weight: 700
-
 hooks:
   user_defines:
     sqlite3:

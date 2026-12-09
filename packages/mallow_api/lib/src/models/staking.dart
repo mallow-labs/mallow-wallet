@@ -39,19 +39,31 @@ class StakingDataResponse {
   final int totalStakers;
 
   /// Sum of points across all stakers this season (denominator for the
-  /// estimated-prize calculation).
+  /// estimated-prize calculation). `0` when no reward season is running.
   final double totalSeasonPoints;
 
   /// Signed-in user's staking position. Zero-filled when signed out.
   final StakingUserData userData;
 
-  final StakingSeason currentSeason;
+  /// The season the API reports as current, or `null` when it reports none.
+  /// A season on its own does not mean rewards are on offer — read
+  /// [hasRewardSeason] to decide whether to show any season or points UI.
+  final StakingSeason? currentSeason;
 
+  /// The stakers to list. While a reward season runs they are ranked by
+  /// points; otherwise they are the largest stakers by SOL staked and every
+  /// entry's `points` is `0`.
   final List<StakingLeaderboardEntry> leaderboard;
+
+  /// Whether a season with SMORES to share is running. A season whose reward
+  /// pool is `0` is not a reward season, and neither is a missing one: with
+  /// either, the app shows no season banner, prize, or staking points.
+  bool get hasRewardSeason => (currentSeason?.rewardPool ?? 0) > 0;
 
   factory StakingDataResponse.fromJson(Map<String, dynamic> json) {
     final user = json['userData'] as Map<String, dynamic>?;
-    final season = json['currentSeason'] as Map<String, dynamic>?;
+    final rawSeason = json['currentSeason'];
+    final season = rawSeason is Map<String, dynamic> ? rawSeason : null;
     final board = (json['leaderboard'] as List?) ?? const [];
     return StakingDataResponse(
       nativeApy: _asDouble(json['nativeApy']),
@@ -61,7 +73,7 @@ class StakingDataResponse {
       totalStakers: _asInt(json['totalStakers']),
       totalSeasonPoints: _asDouble(json['totalSeasonPoints']),
       userData: StakingUserData.fromJson(user ?? const {}),
-      currentSeason: StakingSeason.fromJson(season ?? const {}),
+      currentSeason: season == null ? null : StakingSeason.fromJson(season),
       leaderboard: board
           .whereType<Map<String, dynamic>>()
           .map(StakingLeaderboardEntry.fromJson)
@@ -78,7 +90,7 @@ class StakingUserData {
     required this.liquidStakeLamports,
   });
 
-  /// Staking points accrued per day.
+  /// Staking points accrued per day. `0` when no reward season is running.
   final double spPerDay;
 
   final NativeStakeBreakdown nativeStake;
@@ -173,7 +185,7 @@ class StakingLeaderboardEntry {
 
   final String address;
 
-  /// Staking points (SP).
+  /// Staking points (SP). `0` when no reward season is running.
   final double points;
 
   /// Total staked, in **SOL** (already converted on the backend).

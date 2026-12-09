@@ -18,13 +18,19 @@ class PaginationScrollListener {
     this.viewportTriggerRatio = 1.0,
   });
 
+  /// [viewportTriggerRatio] for lists that can render as a dense artwork
+  /// mosaic. Three columns of thumbnails put a dozen or more tiles in every
+  /// viewport-height, so a single fling crosses the default one-viewport
+  /// runway before the next page's request returns.
+  static const double artworkTriggerRatio = 4.0;
+
   final ScrollController controller;
   final VoidCallback onLoadMore;
   final bool Function() canLoadMore;
 
   /// How many viewport-heights from the bottom should trigger a load. 1.0
-  /// means "one viewport away" — kicks in well before the user sees the
-  /// bottom indicator. Same as the previous bespoke check across screens.
+  /// means "one viewport away", which suits lists of tall rows. Dense artwork
+  /// layouts need [artworkTriggerRatio].
   final double viewportTriggerRatio;
 
   void attach() => controller.addListener(_onScroll);

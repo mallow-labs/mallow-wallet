@@ -75,8 +75,10 @@ mallow wallet is published in three places. These are the only official builds:
 - **Android** — Google Play:
   [`com.mallow.wallet.android`](https://play.google.com/store/apps/details?id=com.mallow.wallet.android).
 - **Solana Mobile** — the Solana dApp Store on the device, package
-  `art.mallow.twa`. That listing used to hold an earlier app that wrapped the
-  mallow.art website; this wallet replaced it under the same listing.
+  `art.mallow.twa`. The store has no web listing: on the device, open
+  `solanadappstore://details?id=art.mallow.twa` to reach it. That listing used
+  to hold an earlier app that wrapped the mallow.art website; this wallet
+  replaced it under the same listing.
 
 In a store, check the package name or the App Store id rather than the title or
 the icon. A title and an icon can be copied; a store holds only one app under

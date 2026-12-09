@@ -8,9 +8,9 @@ import 'package:mallow_wallet/core/network/v2_fallback.dart';
 /// builder, so the user is told whatever v1 says instead of the real reason.
 void main() {
   DioException error(int status, Object? data) => DioException(
-    requestOptions: RequestOptions(path: '/v2/tx/raffles/buy-tickets'),
+    requestOptions: RequestOptions(path: '/v3/tx/raffles/buy-tickets'),
     response: Response(
-      requestOptions: RequestOptions(path: '/v2/tx/raffles/buy-tickets'),
+      requestOptions: RequestOptions(path: '/v3/tx/raffles/buy-tickets'),
       statusCode: status,
       data: data,
     ),
@@ -81,7 +81,7 @@ void main() {
     test('a transport failure with no response at all', () {
       expect(
         DioException(
-          requestOptions: RequestOptions(path: '/v2/tx/raffles/buy-tickets'),
+          requestOptions: RequestOptions(path: '/v3/tx/raffles/buy-tickets'),
           type: DioExceptionType.connectionError,
         ).isV2DeferralFallback,
         isFalse,

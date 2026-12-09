@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../shared/utils/chain.dart' show isEthereumAddress;
 import '../config/environment.dart';
+import '../network/kept_alive_http.dart';
 import '../observability/app_logger.dart';
 import 'avatar_palette.dart';
 
@@ -69,7 +70,13 @@ const _cacheSubdir = 'account_avatars_v2';
 /// the seed, so the avatar is stable across those.
 @lazySingleton
 class AvatarService {
-  AvatarService() : _dio = Dio();
+  AvatarService()
+    : _dio = keptAliveDio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 15),
+          receiveTimeout: const Duration(seconds: 15),
+        ),
+      );
 
   /// Test seam: inject a [Dio] (and optionally a fixed [cacheDir]).
   @visibleForTesting
@@ -126,8 +133,13 @@ class AvatarService {
     final memoed = _memo[seed];
     if (memoed != null) return Future.value(memoed);
 
-    return _inFlight.putIfAbsent(seed, () => _resolve(seed))
-      ..whenComplete(() => _inFlight.remove(seed));
+    final existing = _inFlight[seed];
+    if (existing != null) return existing;
+    final future = _resolve(seed).whenComplete(() {
+      _inFlight.remove(seed);
+    });
+    _inFlight[seed] = future;
+    return future;
   }
 
   /// Synchronously return the in-memory cached file for [seed], or null if it
@@ -165,7 +177,7 @@ class AvatarService {
   }
 
   Future<File> _fileForSeed(String seed) async {
-    final dir = _cacheDirOverride ?? await getApplicationSupportDirectory();
+    final dir = _cacheDirOverride ??= await getApplicationSupportDirectory();
     return File('${dir.path}/$_cacheSubdir/${_cacheKey(seed)}.svg');
   }
 

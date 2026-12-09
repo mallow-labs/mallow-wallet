@@ -8,13 +8,16 @@ import 'package:mallow_wallet/core/database/database.dart';
 import 'package:mallow_wallet/core/models/account.dart';
 import 'package:mallow_wallet/core/network/ethereum_rpc_service.dart';
 import 'package:mallow_wallet/core/network/evm_transfer_core.dart';
+import 'package:mallow_wallet/core/services/app_review_service.dart';
 import 'package:mallow_wallet/core/services/pending_evm_tx_tracker.dart';
+import 'package:mallow_wallet/core/services/preferences_service.dart';
 import 'package:mallow_wallet/core/session/session_manager.dart';
 import 'package:mallow_wallet/features/portfolio/data/token_repository.dart';
 import 'package:mallow_wallet/features/send/models/eth_gas.dart';
 import 'package:mallow_wallet/shared/utils/chain.dart' show Chain;
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web3dart/web3dart.dart';
 
 import 'pending_evm_tx_tracker_test.mocks.dart';
@@ -519,6 +522,82 @@ void main() {
   // it — on every send. A claim moves the notice to whoever is actually able to
   // report, and the two orderings below (watcher first / flow first) must each
   // produce exactly one report and leave no row behind.
+  // The analytics ledger sees an EVM transaction at broadcast only, so the
+  // tracker's receipt is the one place the app learns it succeeded.
+  group('rating prompt', () {
+    late int successes;
+
+    setUp(() async {
+      successes = 0;
+      SharedPreferences.setMockInitialValues({});
+      GetIt.instance.registerSingleton<AppReviewService>(
+        AppReviewService.forTest(
+          await PreferencesService.create(),
+          requestReview: () async => successes++,
+        ),
+      );
+    });
+
+    tearDown(GetIt.instance.unregister<AppReviewService>);
+
+    test('a transaction that mined successfully counts', () async {
+      await registerBroadcast();
+      nonces(latest: 6, pending: 6);
+      when(
+        rpc.getTransactionReceipt('0xoriginal'),
+      ).thenAnswer((_) async => receipt(success: true));
+
+      await tracker.refreshNow();
+      await pumpEventQueue();
+
+      expect(successes, 1);
+    });
+
+    test('a revert does not', () async {
+      await registerBroadcast();
+      nonces(latest: 6, pending: 6);
+      when(
+        rpc.getTransactionReceipt('0xoriginal'),
+      ).thenAnswer((_) async => receipt(success: false));
+
+      await tracker.refreshNow();
+      await pumpEventQueue();
+
+      expect(successes, 0);
+    });
+
+    test('a cancel that mined does not', () async {
+      await registerBroadcast();
+      await registerBroadcast(
+        hash: '0xcancel',
+        role: PendingTxCandidateRole.cancel,
+      );
+      nonces(latest: 6, pending: 6);
+      when(
+        rpc.getTransactionReceipt('0xcancel'),
+      ).thenAnswer((_) async => receipt(success: true));
+
+      await tracker.refreshNow();
+      await pumpEventQueue();
+
+      expect(successes, 0);
+    });
+
+    // A closed gap resolves as `confirmed` too, but it is a transaction some
+    // other device sent: nothing this user just did in the app.
+    test("another device's transaction does not", () async {
+      nonces(latest: 5, pending: 6);
+      await tracker.refreshNow();
+      await tracker.refreshNow();
+      nonces(latest: 6, pending: 6);
+
+      await tracker.refreshNow();
+      await pumpEventQueue();
+
+      expect(successes, 0);
+    });
+  });
+
   group('resolution claims', () {
     /// A confirmed receipt for the tracked hash and a chain that has consumed
     /// the slot — what both orderings resolve against.

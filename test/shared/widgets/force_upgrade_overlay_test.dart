@@ -212,6 +212,80 @@ void main() {
     });
   });
 
+  group('storeReviewUrl', () {
+    Future<String?> package(String? name) async => name;
+
+    // The App Store product page has no visible way to write a review; this
+    // parameter is what opens the composer.
+    test('iOS opens the App Store review composer', () async {
+      final url = await storeReviewUrl(
+        packageNameLoader: () => package('art.mallow.wallet'),
+        platform: TargetPlatform.iOS,
+      );
+      expect(
+        url.toString(),
+        'https://apps.apple.com/app/id6758995397?action=write-review',
+      );
+    });
+
+    test('Play opens its listing, which carries the rating control', () async {
+      final url = await storeReviewUrl(
+        packageNameLoader: () => package('com.mallow.wallet.android'),
+        platform: TargetPlatform.android,
+      );
+      expect(
+        url.toString(),
+        'https://play.google.com/store/apps/details?id=com.mallow.wallet.android',
+      );
+    });
+
+    // The dApp Store documents a link to a listing and none to a review
+    // composer; the listing is where its rating control is.
+    test('the dApp Store build opens its dApp Store listing', () async {
+      final url = await storeReviewUrl(
+        packageNameLoader: () => package('art.mallow.twa'),
+        platform: TargetPlatform.android,
+      );
+      expect(url.toString(), 'solanadappstore://details?id=art.mallow.twa');
+    });
+  });
+
+  group('isDappStoreBuild', () {
+    Future<String?> package(String? name) async => name;
+
+    test('true for the dApp Store package on Android', () async {
+      expect(
+        await isDappStoreBuild(
+          packageNameLoader: () => package('art.mallow.twa'),
+          platform: TargetPlatform.android,
+        ),
+        isTrue,
+      );
+    });
+
+    test('false for the Play build and a failed lookup', () async {
+      for (final name in ['com.mallow.wallet.android', null]) {
+        expect(
+          await isDappStoreBuild(
+            packageNameLoader: () => package(name),
+            platform: TargetPlatform.android,
+          ),
+          isFalse,
+        );
+      }
+    });
+
+    test('false on iOS, whatever the package', () async {
+      expect(
+        await isDappStoreBuild(
+          packageNameLoader: () => package('art.mallow.twa'),
+          platform: TargetPlatform.iOS,
+        ),
+        isFalse,
+      );
+    });
+  });
+
   group('openStoreListing', () {
     test('launches the listing and reports whether it opened', () async {
       final launched = <Uri>[];

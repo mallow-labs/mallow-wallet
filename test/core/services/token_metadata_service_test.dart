@@ -319,6 +319,8 @@ void main() {
         // the TTL exists only for symbol/logo churn. The user sees no shimmer…
         expect(service.statusOf(wenMint), TokenMetadataStatus.resolved);
         expect((await service.resolve(wenMint))?.symbol, 'WEN');
+        // Allow the microtask-batched background refresh to flush.
+        await Future<void>.delayed(Duration.zero);
         // …while the refresh runs underneath.
         verify(() => das.getAssetRaw(wenMint)).called(1);
       },

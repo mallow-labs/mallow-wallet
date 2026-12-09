@@ -297,6 +297,9 @@ void main() {
       when(
         () => rpc.getTransactionReceipt(any()),
       ).thenAnswer((_) async => null);
+      when(
+        () => tracker.resolutionReported(any(), any()),
+      ).thenAnswer((_) async {});
     });
     test(
       'review caps network fees and binds the Ethereum session wallet',
@@ -495,6 +498,28 @@ void main() {
         await service.review(artwork);
       },
     );
+    test('a resolution that throws hands its claim back to the tracker, '
+        'which then reports the outcome itself', () async {
+      when(
+        () => rpc.getTransactionReceipt(any()),
+      ).thenThrow(const EthereumRpcException('node unavailable'));
+
+      await expectLater(
+        service.buy(review),
+        throwsA(isA<EthereumRpcException>()),
+      );
+
+      verify(() => tracker.claimResolution(buyer, 3)).called(1);
+      verify(() => tracker.releaseResolutionClaim(buyer, 3)).called(1);
+      verifyNever(() => tracker.resolutionReported(any(), any()));
+      expect(journal, isNotNull, reason: 'the purchase is still unresolved');
+    });
+    test('a resolution that ends pending releases its claim once', () async {
+      await expectLater(service.buy(review), fails);
+
+      verify(() => tracker.claimResolution(buyer, 3)).called(1);
+      verify(() => tracker.releaseResolutionClaim(buyer, 3)).called(1);
+    });
     test('reverted receipt unlocks a fresh quote', () async {
       when(
         () => rpc.getTransactionReceipt(any()),

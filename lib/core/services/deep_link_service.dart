@@ -6,15 +6,17 @@ import 'package:flutter/widgets.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../features/browser/models/browser_open_link.dart';
+import '../../features/signing_links/signing_links_module.dart';
 import '../../features/walletconnect/walletconnect_module.dart';
+import '../../shared/utils/profile_handle_link.dart';
 import '../router/app_router.dart';
 import '../social_vault/apple_web_sign_in.dart';
 import 'deep_link_handler_registry.dart';
 import 'twitter_connect_notifier.dart';
 
 /// Captures inbound Android App Links / iOS Universal Links (and the
-/// `mallowwallet://` custom-scheme fallback), plus WalletConnect `wc:` links,
-/// and dispatches them.
+/// `mallowwallet://` custom-scheme fallback), plus WalletConnect `wc:` links
+/// and other apps' signing links, and dispatches them.
 ///
 /// Responsibilities:
 ///  1. Publish the X (Twitter) connect callback to whatever screen started
@@ -32,6 +34,9 @@ import 'twitter_connect_notifier.dart';
 ///     `/auth/apple` App Link, which carries an ID token) to the sign-in that
 ///     is waiting for it — before every other step here, and never to any of
 ///     them.
+///  7. Hand another app's signing link (`mallowwallet://v1/<method>`, or the
+///     site's `/ul/v1/<method>`) to the signing-link service, which shows the
+///     browser's connect and review sheets. Never logged, never routed.
 class DeepLinkService {
   DeepLinkService({
     required GoRouter router,
@@ -119,6 +124,16 @@ class DeepLinkService {
     if (uri.scheme == 'wc' ||
         (uri.scheme == 'mallowwallet' && uri.host == 'wc')) {
       if (!replay) handleWalletConnectLink(uri);
+      return;
+    }
+
+    // A signing link names an app the user uses and carries its request. It
+    // goes to the signing-link service or nowhere: this is ahead of the log
+    // line, and ahead of the origin check and the route map, which would
+    // otherwise see the site's `/ul/` form as a trusted link to route. The
+    // OS replay of a cold-start link would ask the user a second time.
+    if (isSigningLink(uri)) {
+      if (!replay) handleSigningLink(uri);
       return;
     }
 
@@ -265,7 +280,11 @@ class DeepLinkService {
   /// Maps a mallow.art (or `mallowwallet://`) URI to an in-app location, or
   /// null when the first path segment isn't one the app routes. Also used by
   /// the search sheet to resolve a pasted mallow.art link to its destination.
+  /// The location's last segment is always the id or username it opens.
   static String? mapToLocation(Uri uri) {
+    final handle = usernameFromHandleLink(uri);
+    if (handle != null) return AppRoutes.deepLinkProfileByUsernamePath(handle);
+
     final segments = uri.pathSegments;
     if (segments.length < 2) return null;
     final id = segments[1];

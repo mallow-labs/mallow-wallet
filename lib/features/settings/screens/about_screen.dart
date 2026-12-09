@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/config/app_version.dart';
 import '../../../features/onboarding/widgets/artwork_ring_3d.dart';
 import '../../../shared/theme/mallow_theme.dart';
+import '../../../shared/utils/profile_handle_link.dart';
 import '../widgets/settings_page_scaffold.dart';
 
 /// About mallow screen.
@@ -119,7 +120,7 @@ final List<_ArtworkCredit> _carouselArtists = [
   for (final artwork in kDefaultCarouselArtworks)
     _ArtworkCredit(
       name: artwork.artist,
-      url: 'https://mallow.art/u/${artwork.artist}',
+      url: profileShareLink(username: artwork.artist).toString(),
     ),
 ];
 

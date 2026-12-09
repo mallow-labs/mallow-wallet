@@ -19,8 +19,12 @@ import '../../../core/database/database.dart';
 ///   - network only when both are cold or stale.
 ///
 /// Never throws: on a network failure it falls back to whatever is cached
-/// (possibly empty on a first cold run), so a token degrades to *unverified*
-/// rather than erroring the portfolio.
+/// (possibly empty on a first cold run), and on a database failure to an empty
+/// set, so a token degrades to *unverified* rather than erroring the portfolio.
+/// The contract matters beyond tidiness: [cachedVerifiedContracts] starts a
+/// refresh it never awaits, and [EthereumTokenService] holds the refresh future
+/// across another await, so an error escaping a refresh is an uncaught error in
+/// the zone rather than one a caller can handle.
 @lazySingleton
 class UniswapTokenListService {
   UniswapTokenListService(this._database, this._dio);
@@ -49,6 +53,23 @@ class UniswapTokenListService {
     return _memo ?? const {};
   }
 
+  /// Non-blocking cache-only read of verified contract addresses for instant
+  /// cache-first portfolio paints. Never awaits the network; kicks off a
+  /// background refresh when the 24h cache is cold or stale.
+  Future<Set<String>> cachedVerifiedContracts() async {
+    final memo = _memo;
+    if (memo != null) return memo;
+    Set<String> cached;
+    try {
+      cached = await _loadContractsFromCache();
+    } catch (_) {
+      // Database unavailable — paint as unverified; the refresh below retries.
+      cached = const {};
+    }
+    unawaited(verifiedContracts());
+    return cached;
+  }
+
   /// True when [contractAddress] is on the Uniswap list (case-insensitive).
   Future<bool> isVerified(String contractAddress) async {
     final set = await verifiedContracts();
@@ -56,6 +77,16 @@ class UniswapTokenListService {
   }
 
   Future<void> _ensureFresh() async {
+    try {
+      await _refresh();
+    } catch (_) {
+      // The database failed (for example, it was closed while this refresh
+      // was in flight). Leave [_memo] unset so the next call retries, and let
+      // callers see an empty set.
+    }
+  }
+
+  Future<void> _refresh() async {
     final cacheTime = await _database.getEvmTokenListCacheTime(_chain);
     final isStale =
         cacheTime == null || DateTime.now().difference(cacheTime) > _staleTtl;

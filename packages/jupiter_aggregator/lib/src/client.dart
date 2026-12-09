@@ -9,13 +9,36 @@ part 'client.g.dart';
 const _defaultSwapApiUrl = 'https://api.jup.ag/ultra/v1';
 const _defaultPriceApiUrl = 'https://api.jup.ag/';
 
+BaseOptions _jupiterBaseOptions() => BaseOptions(
+  connectTimeout: const Duration(seconds: 15),
+  receiveTimeout: const Duration(seconds: 30),
+);
+
+/// How long one `/execute` attempt may take to answer. It returns only once
+/// Jupiter has broadcast the swap and seen it land (or expire), which under
+/// congestion takes longer than the 30 s every other call gets. It stays well
+/// under Jupiter's two-minute window for resending the same order, so a
+/// caller that loses one answer still has time to ask again.
+const ultraExecuteReceiveTimeout = Duration(seconds: 55);
+
+/// Gives `/execute` [ultraExecuteReceiveTimeout] instead of the default.
+final ultraExecuteTimeoutInterceptor = InterceptorsWrapper(
+  onRequest: (options, handler) {
+    if (options.method == 'POST' && options.path.endsWith('/execute')) {
+      options.receiveTimeout = ultraExecuteReceiveTimeout;
+    }
+    handler.next(options);
+  },
+);
+
 /// Jupiter Ultra swap API (`/ultra/v1`) — managed order → execute flow.
 /// For docs head to https://dev.jup.ag/docs/ultra-api
 @RestApi()
 abstract class JupiterAggregatorClient {
   factory JupiterAggregatorClient({String? baseUrl, String? apiKey}) => _JupiterAggregatorClient(
-    Dio()
+    Dio(_jupiterBaseOptions())
       ..interceptors.addAll([
+        ultraExecuteTimeoutInterceptor,
         if (apiKey != null)
           InterceptorsWrapper(
             onRequest: (options, handler) {
@@ -41,7 +64,7 @@ abstract class JupiterAggregatorClient {
 @RestApi()
 abstract class JupiterPriceClient {
   factory JupiterPriceClient({String? baseUrl, String? apiKey}) => _JupiterPriceClient(
-    Dio()
+    Dio(_jupiterBaseOptions())
       ..interceptors.addAll([
         InterceptorsWrapper(
           onResponse: (response, handler) {

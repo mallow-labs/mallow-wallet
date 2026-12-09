@@ -18,14 +18,15 @@ import 'analytics_events.dart';
 /// Fire-and-forget product analytics.
 ///
 /// Forwards events to the backend `POST /v1/analytics`, which enriches them and
-/// uploads to the analytics provider. The client never talks to that provider
-/// directly.
+/// stores them in mallow's own analytics store. The client never talks to that
+/// store directly.
 ///
 /// Design guarantees:
 /// - Never throws into a user flow (all sends are best-effort).
 /// - Gated on the build flag + the user's Settings opt-out.
 /// - Client-stamps `time` + `$insert_id` and queues offline, so events survive
-///   a dropped connection and Mixpanel dedups retries.
+///   a dropped connection and the analytics store, which dedupes on
+///   (`$insert_id`, `time`), keeps one copy of a retried event.
 @lazySingleton
 class AnalyticsService {
   AnalyticsService(this._dio, this._prefs, this._secureStorage);
@@ -44,8 +45,8 @@ class AnalyticsService {
   /// [_sessionTimeout] despite the matching value — see [trackLogin].
   static const loginThrottle = Duration(minutes: 30);
 
-  /// Offline-queue bounds: stay under Mixpanel's ~5-day
-  /// `/import` staleness limit and cap local storage.
+  /// Offline-queue bounds, our own choice to cap local storage. The analytics
+  /// ingest accepts an event of any age, so nothing downstream depends on them.
   static const _maxQueueAge = Duration(days: 3);
   static const _maxQueueSize = 500;
 
@@ -105,8 +106,12 @@ class AnalyticsService {
   Future<void> init() async {
     if (_initialized) return;
     try {
-      _deviceId = await _resolveDeviceId();
-      _context = await _resolveContext();
+      final results = await Future.wait<Object?>([
+        _resolveDeviceId(),
+        _resolveContext(),
+      ]);
+      _deviceId = results[0] as String;
+      _context = results[1] as Map<String, Object?>;
       _restoreQueue();
       _startSession();
       _initialized = true;
@@ -345,21 +350,24 @@ class AnalyticsService {
   /// on its own if a platform channel is unavailable, rather than disabling
   /// analytics entirely.
   Future<Map<String, Object?>> _resolveContext() async {
-    var version = 'unknown';
-    var build = 'unknown';
-    try {
-      final pkg = await PackageInfo.fromPlatform();
-      version = pkg.version;
-      build = pkg.buildNumber;
-    } catch (e) {
-      debugPrint('[Analytics] package info unavailable: $e');
-    }
+    final pkgFuture = PackageInfo.fromPlatform().then<PackageInfo?>(
+      (info) => info,
+      onError: (Object e) {
+        debugPrint('[Analytics] package info unavailable: $e');
+        return null;
+      },
+    );
+    final deviceFuture = _resolveDeviceInfo();
+
+    final pkg = await pkgFuture;
+    final device = await deviceFuture;
+
     return {
       AnalyticsProp.platform: Platform.isIOS ? 'ios' : 'android',
-      AnalyticsProp.osVersion: await _resolveOsVersion(),
-      AnalyticsProp.appVersion: version,
-      AnalyticsProp.buildNumber: build,
-      AnalyticsProp.deviceModel: await _resolveDeviceModel(),
+      AnalyticsProp.osVersion: device.osVersion,
+      AnalyticsProp.appVersion: pkg?.version ?? 'unknown',
+      AnalyticsProp.buildNumber: pkg?.buildNumber ?? 'unknown',
+      AnalyticsProp.deviceModel: device.deviceModel,
     };
   }
 
@@ -374,25 +382,20 @@ class AnalyticsService {
     return id;
   }
 
-  Future<String> _resolveOsVersion() async {
+  Future<({String osVersion, String deviceModel})> _resolveDeviceInfo() async {
     try {
       final info = DeviceInfoPlugin();
-      if (Platform.isIOS) return (await info.iosInfo).systemVersion;
-      if (Platform.isAndroid) return (await info.androidInfo).version.release;
+      if (Platform.isIOS) {
+        final ios = await info.iosInfo;
+        return (osVersion: ios.systemVersion, deviceModel: ios.utsname.machine);
+      }
+      if (Platform.isAndroid) {
+        final android = await info.androidInfo;
+        return (osVersion: android.version.release, deviceModel: android.model);
+      }
     } catch (e) {
-      debugPrint('[Analytics] os version unavailable: $e');
+      debugPrint('[Analytics] device info unavailable: $e');
     }
-    return 'unknown';
-  }
-
-  Future<String> _resolveDeviceModel() async {
-    try {
-      final info = DeviceInfoPlugin();
-      if (Platform.isIOS) return (await info.iosInfo).utsname.machine;
-      if (Platform.isAndroid) return (await info.androidInfo).model;
-    } catch (e) {
-      debugPrint('[Analytics] device model unavailable: $e');
-    }
-    return 'unknown';
+    return (osVersion: 'unknown', deviceModel: 'unknown');
   }
 }

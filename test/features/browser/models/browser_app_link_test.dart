@@ -54,6 +54,15 @@ void main() {
       );
     });
 
+    test('never hands over a signing link: a page uses its provider', () {
+      expect(read('mallowwallet://v1/connect?app_url=x'), isNull);
+      expect(read('mallowwallet://v1/signMessage?payload=x'), isNull);
+      expect(
+        read('intent://v1/connect?app_url=x#Intent;scheme=mallowwallet;end'),
+        isNull,
+      );
+    });
+
     test('ignores websites and other schemes', () {
       expect(read(web), isNull);
       expect(read('http://example.com/drop/abc'), isNull);

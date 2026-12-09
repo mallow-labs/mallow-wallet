@@ -53,6 +53,46 @@ Future<Uri> storeListingUrl({
   return Uri.parse(_playStoreUrl);
 }
 
+/// Whether this is the Solana dApp Store build, told apart by its package
+/// name. False on iOS, and when the package lookup fails.
+Future<bool> isDappStoreBuild({
+  Future<String?> Function() packageNameLoader = _readPackageName,
+  TargetPlatform? platform,
+}) async {
+  if ((platform ?? defaultTargetPlatform) != TargetPlatform.android) {
+    return false;
+  }
+  return await packageNameLoader() == _dappStorePackageName;
+}
+
+/// Where this build's store takes a review.
+///
+/// - iOS: [storeListingUrl] with `action=write-review`, which opens the App
+///   Store's review composer rather than the product page.
+/// - Play and the Solana dApp Store: the listing, which carries the store's
+///   own rating control. The dApp Store documents no link to a review
+///   composer, only `solanadappstore://details?id=<package>` to the listing.
+///
+/// This is what a "Review" control must open. The native rating prompt is
+/// rationed by the OS (a few showings a year on iOS, never in a TestFlight
+/// build, and not at all once the user turns it off in Settings), and it
+/// reports nothing when it declines — so a button wired to it does nothing
+/// most of the time. Both stores ask that an explicit control link to the
+/// listing instead.
+Future<Uri> storeReviewUrl({
+  Future<String?> Function() packageNameLoader = _readPackageName,
+  TargetPlatform? platform,
+}) async {
+  final listing = await storeListingUrl(
+    packageNameLoader: packageNameLoader,
+    platform: platform,
+  );
+  if ((platform ?? defaultTargetPlatform) != TargetPlatform.android) {
+    return listing.replace(queryParameters: {'action': 'write-review'});
+  }
+  return listing;
+}
+
 Future<String?> _readPackageName() async {
   try {
     return (await PackageInfo.fromPlatform()).packageName;

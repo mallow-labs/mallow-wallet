@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:get_it/get_it.dart';
 import 'package:wallet/wallet.dart' show EtherAmount, EthereumAddress;
 import 'package:web3dart/web3dart.dart' show Transaction, keccak256;
@@ -526,7 +527,9 @@ class EthereumDappAdapter {
     void Function(PendingEvmBroadcast)? onBroadcast,
     void Function({required String txHash, required String address})?
     onNftReceived,
+    DateTime Function()? now,
   }) : _rpc = rpc ?? _defaultRpc,
+       _now = now ?? DateTime.now,
        // A cache belongs to the node it was read from.
        _tokenInfo = rpc == null ? _sharedTokenInfo : {},
        _simulate = simulate ?? _defaultSimulate,
@@ -544,6 +547,40 @@ class EthereumDappAdapter {
   /// again. Only a read that found the decimals is kept.
   final Map<String, (ReviewAsset, String?)> _tokenInfo;
   static final _sharedTokenInfo = <String, (ReviewAsset, String?)>{};
+
+  /// Short-TTL cache + in-flight deduplication for page read-only JSON-RPC
+  /// calls (`eth_blockNumber`, `eth_call`, `eth_getCode`, etc.) so aggressive
+  /// dApp polling does not multiply upstream RPC traffic.
+  ///
+  /// The page chooses both the request and, through it, the size of the
+  /// answer, so what the cache may hold is bounded three ways: at most
+  /// [_maxReadCacheEntries] entries, each at most [_maxCachedReadBytes] of
+  /// request key plus answer (about 4 MiB in all), and never an answer to a
+  /// method in [_uncachedReadMethods]. Expired entries are dropped whenever
+  /// one is added, not only when the same request comes back.
+  final Map<String, ({Object? value, DateTime expiresAt})> _readCache = {};
+  final Map<String, Future<Object?>> _readInFlight = {};
+  static const _maxReadCacheEntries = 256;
+
+  /// The clock the read cache expires against.
+  final DateTime Function() _now;
+
+  /// Upper bound, in characters of JSON, on one cached read: its key (method
+  /// and parameters) plus its answer. 16 KiB.
+  static const _maxCachedReadBytes = 16 * 1024;
+
+  /// Reads whose answers are never kept: logs and block bodies run to
+  /// megabytes, and a page can ask for as many distinct ones as it likes.
+  /// Identical concurrent requests are still coalesced.
+  static const _uncachedReadMethods = {
+    'eth_getLogs',
+    'eth_getBlockByHash',
+    'eth_getBlockByNumber',
+  };
+
+  /// Bumped when the wallet broadcasts. A read that was in flight across the
+  /// broadcast describes the state before it and must not be cached after.
+  int _readEpoch = 0;
   final Future<EthGasMarket> Function() _gasMarket;
   final PreferencesService? _preferences;
   final BrowserTransactionTracker _tracker;
@@ -623,12 +660,71 @@ class EthereumDappAdapter {
 
   /// A page's read through the wallet's node. Methods outside
   /// [ethereumReadMethods] never reach the network.
+  ///
+  /// Identical concurrent calls are coalesced and short-lived responses are
+  /// cached in memory so polling dApps reuse recent results instead of hitting
+  /// the upstream RPC repeatedly.
   Future<Object?> read(String method, List<Object?> params) async {
     if (!ethereumReadMethods.contains(method)) {
       throw const DappException(4200, 'Unsupported method.');
     }
+    final cacheKey = '$method:${jsonEncode(params)}';
+    final now = _now();
+    final cached = _readCache[cacheKey];
+    if (cached != null) {
+      if (now.isBefore(cached.expiresAt)) {
+        return cached.value;
+      }
+      _readCache.remove(cacheKey);
+    }
+    final inFlight = _readInFlight[cacheKey];
+    if (inFlight != null) return inFlight;
+
+    late final Future<Object?> future;
+    future = _executeRead(method, params, cacheKey).whenComplete(() {
+      if (identical(_readInFlight[cacheKey], future)) {
+        _readInFlight.remove(cacheKey);
+      }
+    });
+    _readInFlight[cacheKey] = future;
+    return future;
+  }
+
+  /// The number of page reads held, expired ones included.
+  @visibleForTesting
+  int get debugReadCacheSize => _readCache.length;
+
+  /// Forgets every cached page read, and stops reads still in flight from
+  /// being cached or joined. Called when the wallet broadcasts: balances,
+  /// nonces and call results from before it are no longer what the page
+  /// should be shown.
+  void _invalidateReads() {
+    _readEpoch++;
+    _readCache.clear();
+    _readInFlight.clear();
+  }
+
+  Future<Object?> _executeRead(
+    String method,
+    List<Object?> params,
+    String cacheKey,
+  ) async {
+    final epoch = _readEpoch;
     try {
-      return await _rpc(method, params);
+      final result = await _rpc(method, params);
+      final ttl = _readCacheTtl(method, result);
+      if (ttl > Duration.zero &&
+          epoch == _readEpoch &&
+          _fitsReadCache(cacheKey, result)) {
+        final now = _now();
+        _readCache.removeWhere((_, entry) => !now.isBefore(entry.expiresAt));
+        _readCache.remove(cacheKey);
+        _readCache[cacheKey] = (value: result, expiresAt: now.add(ttl));
+        while (_readCache.length > _maxReadCacheEntries) {
+          _readCache.remove(_readCache.keys.first);
+        }
+      }
+      return result;
     } on EthereumDappRpcException catch (error) {
       if (error.code == 3 || error.revertData != null) {
         throw DappException(3, 'execution reverted', data: error.revertData);
@@ -636,6 +732,79 @@ class EthereumDappAdapter {
       throw const DappException(-32603, 'The Ethereum node request failed.');
     } catch (_) {
       throw const DappException(-32603, 'The Ethereum node request failed.');
+    }
+  }
+
+  /// How long an answer may be served again. Zero means never cached.
+  static Duration _readCacheTtl(String method, Object? result) {
+    if (_uncachedReadMethods.contains(method)) return Duration.zero;
+    return switch (method) {
+      'eth_blockNumber' ||
+      'eth_gasPrice' ||
+      'eth_maxPriorityFeePerGas' ||
+      'eth_feeHistory' => const Duration(seconds: 4),
+      // Deployed bytecode does not change. An EIP-7702 delegation designator
+      // (`0xef0100` + address) does, whenever the account signs a new
+      // authorization, and "no code" changes on deployment: both stay short.
+      'eth_getCode' =>
+        result is String &&
+                result.length > 2 &&
+                !result.toLowerCase().startsWith('0xef0100')
+            ? const Duration(minutes: 5)
+            : const Duration(seconds: 10),
+      'eth_getTransactionReceipt' =>
+        result != null
+            ? const Duration(minutes: 5)
+            : const Duration(seconds: 2),
+      // A transaction the node knows but has not mined comes back with a null
+      // `blockNumber`. That answer is as short-lived as "not found": a page
+      // polling for inclusion must not be told "pending" for 30 s after the
+      // block.
+      'eth_getTransactionByHash' =>
+        result is Map && result['blockNumber'] != null
+            ? const Duration(seconds: 30)
+            : const Duration(seconds: 2),
+      _ => const Duration(seconds: 3),
+    };
+  }
+
+  /// Whether [cacheKey] and [result] together stay within
+  /// [_maxCachedReadBytes].
+  static bool _fitsReadCache(String cacheKey, Object? result) {
+    final remaining = _maxCachedReadBytes - cacheKey.length;
+    return remaining >= 0 && _jsonSizeWithin(result, remaining) >= 0;
+  }
+
+  /// What is left of [budget] after the JSON text of [value], or a negative
+  /// number once it is spent. Stops walking at that point, so measuring a
+  /// multi-megabyte answer costs no more than measuring the bound.
+  static int _jsonSizeWithin(Object? value, int budget) {
+    if (budget < 0) return budget;
+    switch (value) {
+      case null || bool():
+        return budget - 5;
+      case num():
+        return budget - 24;
+      case String():
+        return budget - value.length - 2;
+      case List():
+        var left = budget - 2;
+        for (final item in value) {
+          left = _jsonSizeWithin(item, left - 1);
+          if (left < 0) return left;
+        }
+        return left;
+      case Map():
+        var left = budget - 2;
+        for (final entry in value.entries) {
+          left = _jsonSizeWithin(entry.key, left - 2);
+          left = _jsonSizeWithin(entry.value, left);
+          if (left < 0) return left;
+        }
+        return left;
+      default:
+        // Not a JSON value: its size is unknown, so it is not cached.
+        return -1;
     }
   }
 
@@ -1618,10 +1787,19 @@ class EthereumDappAdapter {
       -32000,
       'Broadcast status is uncertain. Check transaction $hash before trying again.',
     );
+    // Whatever the node answers, the transaction may now be on its way: the
+    // page's next balance, nonce or call must come from the chain.
+    _invalidateReads();
     try {
-      final result = await _rpc('eth_sendRawTransaction', [_hexBytes(signed)]);
-      if (result is! String || result.toLowerCase() != hash) {
-        throw const FormatException();
+      try {
+        final result = await _rpc('eth_sendRawTransaction', [
+          _hexBytes(signed),
+        ]);
+        if (result is! String || result.toLowerCase() != hash) {
+          throw const FormatException();
+        }
+      } finally {
+        _invalidateReads();
       }
     } on EthereumDappRpcException catch (error) {
       switch (classifyEthereumBroadcastFailure(error)) {

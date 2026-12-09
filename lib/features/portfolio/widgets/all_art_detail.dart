@@ -11,6 +11,7 @@ import '../../../shared/utils/user_display.dart';
 import '../../../shared/widgets/mallow_artwork_media.dart';
 import '../../../shared/widgets/tappable.dart';
 import '../services/portfolio_bloc.dart';
+import 'all_art_skeleton.dart';
 import 'hidden_artwork_badge.dart';
 
 /// Detail view — one card per artwork with the image, edition/supply line,
@@ -24,6 +25,7 @@ import 'hidden_artwork_badge.dart';
 class AllArtDetail extends StatelessWidget {
   const AllArtDetail({
     required this.artworks,
+    this.isLoading = false,
     this.onTap,
     this.onLongPress,
     this.heroSource,
@@ -31,6 +33,11 @@ class AllArtDetail extends StatelessWidget {
   });
 
   final List<PortfolioArtwork> artworks;
+
+  /// Whether more artworks are on their way: the first page when [artworks] is
+  /// empty, the next one otherwise. Loading tiles follow the artworks.
+  final bool isLoading;
+
   final ValueChanged<PortfolioArtwork>? onTap;
 
   /// Press-and-hold opens the per-artwork options sheet. This layout has no
@@ -50,10 +57,17 @@ class AllArtDetail extends StatelessWidget {
       sliver: SliverList.separated(
         addAutomaticKeepAlives: false,
         addRepaintBoundaries: false,
-        itemCount: artworks.length,
+        itemCount:
+            artworks.length +
+            (isLoading
+                ? loadingDetailCardCount(context, loaded: artworks.length)
+                : 0),
         separatorBuilder: (_, _) =>
             const SizedBox(height: MallowTheme.spacingLg),
         itemBuilder: (context, index) {
+          if (index >= artworks.length) {
+            return const ArtworkDetailCardSkeleton();
+          }
           final artwork = artworks[index];
           return ArtworkDetailCard(
             artwork: artwork,

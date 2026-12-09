@@ -96,9 +96,16 @@ class _FollowersViewState extends State<_FollowersView> {
 
   void _onScroll() {
     if (!_scrollController.hasClients) return;
+    final bloc = context.read<FollowersBloc>();
+    final current = bloc.state;
+    if (current is! FollowersLoaded ||
+        current.isLoadingMore ||
+        !current.hasMore) {
+      return;
+    }
     final position = _scrollController.position;
     if (position.pixels >= position.maxScrollExtent - 400) {
-      context.read<FollowersBloc>().add(const FollowersEvent.loadMore());
+      bloc.add(const FollowersEvent.loadMore());
     }
   }
 
@@ -277,6 +284,8 @@ class _FollowersViewState extends State<_FollowersView> {
                   )
                 : ListView.separated(
                     controller: _scrollController,
+                    addAutomaticKeepAlives: false,
+                    addRepaintBoundaries: false,
                     padding: const EdgeInsets.symmetric(
                       horizontal: MallowTheme.spacing20,
                       vertical: MallowTheme.spacing20,

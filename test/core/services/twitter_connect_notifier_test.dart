@@ -536,7 +536,7 @@ void main() {
         sl.unregister<api.MallowApiV2Client>();
       }
       sl.registerSingleton<api.MallowApiV2Client>(
-        api.MallowApiV2Client(dio, baseUrl: 'https://api.test/v2'),
+        api.MallowApiV2Client(dio, baseUrl: 'https://api.test'),
       );
     }
 

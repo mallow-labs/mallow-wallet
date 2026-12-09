@@ -278,30 +278,54 @@ class _TokensLoadedState extends State<_TokensLoaded> {
     }
   }
 
-  /// The fetched tokens plus a 0-balance native row for every session chain
-  /// that has no native token in the list. A chain's *wallet existing* — not
-  /// its balance — is what guarantees its gas-token row, so a Tezos wallet
-  /// holding 0 XTZ still shows an XTZ row alongside non-zero Solana balances.
-  /// The empty-state path already does this; this mirrors it for the case
-  /// where at least one chain has a balance (so the empty state never renders).
-  List<TokenBalance> get _tokensWithNativeRows {
+  List<TokenBalance>? _cachedInputTokens;
+  TokenSortOption? _cachedSort;
+  List<Chain>? _cachedChains;
+  List<TokenBalance> _cachedVerified = const [];
+  List<TokenBalance> _cachedUnverified = const [];
+  bool _cachedHasSol = false;
+
+  void _ensurePartitionedTokens() {
+    final chains = _emptyStateChains();
+    if (identical(_cachedInputTokens, widget.tokens) &&
+        _cachedSort == _sort &&
+        listEquals(_cachedChains, chains)) {
+      return;
+    }
     final tokens = List<TokenBalance>.of(widget.tokens);
     final nativeChains = tokens
         .where((t) => t.isNative)
         .map((t) => t.chain)
         .toSet();
-    for (final chain in _emptyStateChains()) {
+    for (final chain in chains) {
       if (!nativeChains.contains(chain)) {
         tokens.add(nativePlaceholder(chain));
       }
     }
-    return tokens;
+    final sorted = sortTokensForDisplay(tokens, sort: _sort);
+    final verified = <TokenBalance>[];
+    final unverified = <TokenBalance>[];
+    var hasSol = false;
+    for (final t in sorted) {
+      if (t.isVerified) {
+        verified.add(t);
+      } else {
+        unverified.add(t);
+      }
+      if (!hasSol &&
+          t.isNative &&
+          t.chain == Chain.solana &&
+          t.rawBalance > 0) {
+        hasSol = true;
+      }
+    }
+    _cachedInputTokens = widget.tokens;
+    _cachedSort = _sort;
+    _cachedChains = chains;
+    _cachedVerified = verified;
+    _cachedUnverified = unverified;
+    _cachedHasSol = hasSol;
   }
-
-  /// Native Solana, Tezos, and Ethereum pinned to the top in a fixed order;
-  /// everything else keeps the user-selected sort below them.
-  List<TokenBalance> get _sortedTokens =>
-      sortTokensForDisplay(_tokensWithNativeRows, sort: _sort);
 
   @override
   Widget build(BuildContext context) {
@@ -329,21 +353,23 @@ class _TokensLoadedState extends State<_TokensLoaded> {
       );
     }
 
-    final tokens = _sortedTokens;
-    final verified = tokens.where((t) => t.isVerified).toList();
-    final unverified = tokens.where((t) => !t.isVerified).toList();
+    _ensurePartitionedTokens();
+    final verified = _cachedVerified;
+    final unverified = _cachedUnverified;
     // Staking needs SOL to stake — check the balance, not the row's presence:
-    // _tokensWithNativeRows synthesizes a 0-balance SOL row for every session
-    // Solana wallet, so `any(isNative && solana)` would always be true.
-    final hasSol = tokens.any(
-      (t) => t.isNative && t.chain == Chain.solana && t.rawBalance > 0,
-    );
+    // synthetic 0-balance native rows exist for every session Solana wallet.
+    final hasSol = _cachedHasSol;
 
     return MallowRefreshIndicator(
       onRefresh: () async {
-        context.read<TokenBalanceBloc>().add(const TokenBalanceEvent.refresh());
-        await context.read<TokenBalanceBloc>().stream.firstWhere(
-          (state) => state.maybeMap(loading: (_) => false, orElse: () => true),
+        final bloc = context.read<TokenBalanceBloc>();
+        bloc.add(const TokenBalanceEvent.refresh());
+        await bloc.stream.firstWhere(
+          (state) => state.maybeMap(
+            loaded: (s) => !s.isRefreshing,
+            loading: (_) => false,
+            orElse: () => true,
+          ),
         );
       },
       child: CustomScrollView(
@@ -453,28 +479,33 @@ class _TokenListSliver extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SliverList(
-      delegate: SliverChildBuilderDelegate((context, index) {
-        final token = tokens[index];
-        return Column(
-          children: [
-            _maybeSwipeable(
-              token,
-              TokenListItem(
-                token: token,
-                onTap: () => onTap(token),
-                onLongPress: () => onLongPress(token),
+      delegate: SliverChildBuilderDelegate(
+        (context, index) {
+          final token = tokens[index];
+          return Column(
+            children: [
+              _maybeSwipeable(
+                token,
+                TokenListItem(
+                  token: token,
+                  onTap: () => onTap(token),
+                  onLongPress: () => onLongPress(token),
+                ),
               ),
-            ),
-            if (index < tokens.length - 1)
-              Divider(
-                height: 1,
-                indent: MallowTheme.spacing20,
-                endIndent: MallowTheme.spacing20,
-                color: context.mallowColors.divider,
-              ),
-          ],
-        );
-      }, childCount: tokens.length),
+              if (index < tokens.length - 1)
+                Divider(
+                  height: 1,
+                  indent: MallowTheme.spacing20,
+                  endIndent: MallowTheme.spacing20,
+                  color: context.mallowColors.divider,
+                ),
+            ],
+          );
+        },
+        childCount: tokens.length,
+        addAutomaticKeepAlives: false,
+        addRepaintBoundaries: false,
+      ),
     );
   }
 
@@ -541,10 +572,15 @@ class _SwipeActionRowState extends State<_SwipeActionRow>
   // settle back; its value is the live offset in px during the snap-back.
   late final AnimationController _settle = AnimationController.unbounded(
     vsync: this,
-  )..addListener(() => setState(() {}));
+  );
 
   /// Live drag distance in px (positive = right, negative = left).
-  double _dragExtent = 0;
+  final ValueNotifier<double> _dragExtent = ValueNotifier(0);
+
+  late final Listenable _offsetListenable = Listenable.merge([
+    _settle,
+    _dragExtent,
+  ]);
 
   /// Fraction of the row width the drag must pass to trigger an action.
   static const _thresholdFraction = 0.3;
@@ -567,11 +603,12 @@ class _SwipeActionRowState extends State<_SwipeActionRow>
     stiffness: 500,
   );
 
-  double get _offset => _settle.isAnimating ? _settle.value : _dragExtent;
+  double get _offset => _settle.isAnimating ? _settle.value : _dragExtent.value;
 
   @override
   void dispose() {
     _settle.dispose();
+    _dragExtent.dispose();
     super.dispose();
   }
 
@@ -593,11 +630,11 @@ class _SwipeActionRowState extends State<_SwipeActionRow>
   void _onDragUpdate(DragUpdateDetails details) {
     _settle.stop();
     final width = context.size?.width ?? 0;
-    var next = _dragExtent + (details.primaryDelta ?? 0);
+    var next = _dragExtent.value + (details.primaryDelta ?? 0);
     // Ignore drags toward a disabled action.
     if (next > 0 && widget.onSwipeRight == null) next = 0;
     if (next < 0 && widget.onSwipeLeft == null) next = 0;
-    setState(() => _dragExtent = _rubberBand(next, width));
+    _dragExtent.value = _rubberBand(next, width);
   }
 
   void _onDragEnd(DragEndDetails details) {
@@ -606,7 +643,7 @@ class _SwipeActionRowState extends State<_SwipeActionRow>
     final velocity = details.velocity.pixelsPerSecond.dx;
     // Project the release momentum forward so a quick flick that stopped short
     // of the threshold still commits, and a hard flick commits on speed alone.
-    final projected = _dragExtent + velocity * _momentumProjection;
+    final projected = _dragExtent.value + velocity * _momentumProjection;
 
     VoidCallback? action;
     if (projected >= threshold || velocity >= _flickVelocity) {
@@ -618,8 +655,8 @@ class _SwipeActionRowState extends State<_SwipeActionRow>
 
     // Spring back to rest, seeded with the release velocity so the snap
     // continues the finger's motion instead of a dead linear tween.
-    final from = _dragExtent;
-    _dragExtent = 0;
+    final from = _dragExtent.value;
+    _dragExtent.value = 0;
     _settle.animateWith(SpringSimulation(_spring, from, 0, velocity));
 
     // Fire after the snap-back is kicked off so the sheet opens immediately.
@@ -628,30 +665,37 @@ class _SwipeActionRowState extends State<_SwipeActionRow>
 
   @override
   Widget build(BuildContext context) {
-    final offset = _offset;
-    return Stack(
-      children: [
-        if (offset != 0)
-          Positioned.fill(
-            child: offset > 0
-                ? const _SwipeBackground.send()
-                : const _SwipeBackground.burn(),
-          ),
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onHorizontalDragUpdate: _onDragUpdate,
-          onHorizontalDragEnd: _onDragEnd,
-          child: Transform.translate(
-            offset: Offset(offset, 0),
-            // Opaque row so the action panel is only revealed by the slide,
-            // not visible through the row itself.
-            child: ColoredBox(
-              color: context.mallowColors.bgSurface,
-              child: widget.child,
+    final opaqueRow = ColoredBox(
+      color: context.mallowColors.bgSurface,
+      child: widget.child,
+    );
+    return AnimatedBuilder(
+      animation: _offsetListenable,
+      child: opaqueRow,
+      builder: (context, child) {
+        final offset = _offset;
+        return Stack(
+          children: [
+            if (offset != 0)
+              Positioned.fill(
+                child: offset > 0
+                    ? const _SwipeBackground.send()
+                    : const _SwipeBackground.burn(),
+              ),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragUpdate: _onDragUpdate,
+              onHorizontalDragEnd: _onDragEnd,
+              child: Transform.translate(
+                offset: Offset(offset, 0),
+                // Opaque row so the action panel is only revealed by the slide,
+                // not visible through the row itself.
+                child: child,
+              ),
             ),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }

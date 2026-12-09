@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:injectable/injectable.dart';
 import 'package:jupiter_aggregator/jupiter_aggregator.dart';
@@ -11,6 +12,7 @@ import 'core/network/api_base_url_interceptor.dart';
 import 'core/network/api_key_interceptor.dart';
 import 'core/network/app_version_interceptor.dart';
 import 'core/network/client_id_interceptor.dart';
+import 'core/network/kept_alive_http.dart';
 import 'core/network/logging_interceptor.dart';
 import 'core/network/parse_error_logger.dart';
 import 'core/services/preferences_service.dart';
@@ -41,7 +43,7 @@ abstract class RegisterModule {
     // is the derived API hosts only and cannot be widened by build config.
     final mallowHosts = Config.firstPartyHosts;
 
-    final dio = Dio(
+    final dio = keptAliveDio(
       BaseOptions(
         baseUrl: Config.apiBaseUrl,
         connectTimeout: const Duration(seconds: 30),
@@ -76,8 +78,11 @@ abstract class RegisterModule {
     // override to a third party).
     dio.interceptors.add(AppVersionInterceptor(mallowHosts: mallowHosts));
 
-    // Add pretty logging interceptor (only logs in debug mode)
-    dio.interceptors.add(PrettyLoggingInterceptor());
+    // Add pretty logging interceptor only in debug mode so release builds avoid
+    // per-request interceptor dispatch overhead.
+    if (kDebugMode) {
+      dio.interceptors.add(PrettyLoggingInterceptor());
+    }
 
     return dio;
   }
@@ -94,13 +99,14 @@ abstract class RegisterModule {
     errorLogger: const NetworkParseErrorLogger(),
   );
 
-  /// Provides MallowApiV2Client instance routed at [Config.apiV2BaseUrl]
-  /// (which already includes the `/v2` segment). Used for routes under
-  /// `/v2/tx/*` which in dev are served by a separate `:8090` process.
+  /// Provides MallowApiV2Client instance routed at
+  /// [Config.apiVersionedRootUrl], the root above the `/v2` segment: its
+  /// paths carry their own `/v2` or `/v3` prefix. Both are served by the Rust
+  /// service, which in dev runs as a separate `:8090` process.
   @lazySingleton
   MallowApiV2Client mallowApiV2(Dio dio) => MallowApiV2Client(
     dio,
-    baseUrl: Config.apiV2BaseUrl,
+    baseUrl: Config.apiVersionedRootUrl,
     errorLogger: const NetworkParseErrorLogger(),
   );
 
@@ -122,6 +128,12 @@ abstract class RegisterModule {
   JupiterSwapInstructionsClient get jupiterSwapInstructionsClient =>
       JupiterSwapInstructionsClient(
         baseUrl: '${Config.jupiterBaseUrl}/swap/v1',
+        dio: keptAliveDio(
+          BaseOptions(
+            connectTimeout: const Duration(seconds: 15),
+            receiveTimeout: const Duration(seconds: 30),
+          ),
+        ),
       );
 
   /// Cast service — platform-dispatched:

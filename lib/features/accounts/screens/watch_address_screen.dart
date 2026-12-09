@@ -3,42 +3,32 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/analytics/analytics_events.dart';
+import '../../../core/analytics/analytics_service.dart';
 import '../../../core/crypto/ens_resolver.dart';
 import '../../../core/crypto/solana_name_resolver.dart';
 import '../../../core/models/account.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/router/auth_state_notifier.dart';
 import '../../../core/session/session_manager.dart';
 import '../../../core/services/wallet_repository.dart';
-import '../../../core/utils/address_format.dart' show isLikelySolanaAddress;
 import '../../../di.dart';
 import '../../home/widgets/drawer_signal.dart';
 import '../../../shared/theme/mallow_theme.dart';
-import '../../../shared/utils/chain.dart' show isEthereumAddress;
+import '../../../shared/utils/chain.dart' show Chain;
 import '../../../shared/widgets/app_snack_bar.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/mallow_button.dart';
 import '../../../shared/widgets/mallow_header.dart';
 import '../../../shared/widgets/mallow_pill_field.dart';
-import '../../../shared/widgets/mallow_svg_icon.dart';
+import '../services/watchable_address.dart';
+import '../widgets/watch_import_intro.dart';
 
-/// Whether a raw (non-domain) [input] is a well-formed address on a chain the
-/// watch flow supports.
-///
-/// A length-only check is not enough: `Chain.fromAddress` (used by
-/// `addViewOnlyWallet`) falls through to Solana for anything it doesn't
-/// recognise, so a truncated EVM address (`0x…`, 41 chars) or non-base58
-/// garbage inside the 32–44 range would be persisted as a bogus "Solana"
-/// watch wallet — it then rides along in every feed read, permanently empty,
-/// with nothing telling the user why.
-@visibleForTesting
-bool isWatchableAddress(String input) {
-  // Anything 0x-prefixed is meant to be EVM; require the full 40 hex chars
-  // rather than letting a mistyped one fall back to the base58 branch.
-  if (input.startsWith('0x')) return isEthereumAddress(input);
-  // Tezos (`tz1…`/`KT1…`) addresses are base58 in the same 32–44 range, so
-  // this also admits them — `Chain.fromAddress` tags those Tezos.
-  return isLikelySolanaAddress(input);
-}
+export '../services/watchable_address.dart' show isWatchableAddress;
+
+/// The explanation above the address field.
+const String kWatchAddressIntro =
+    'Enter the wallet you want to watch. $kViewOnlyNotice';
 
 /// Screen for adding a view-only (watch) wallet.
 ///
@@ -126,21 +116,10 @@ class _WatchAddressScreenState extends State<WatchAddressScreen> {
               const SizedBox(height: 8),
               const MallowHeader(title: 'Watch address'),
               const SizedBox(height: 32),
-              // Eye icon
-              MallowSvgIcon(
-                'assets/icons/watch.svg',
-                width: 72,
-                height: 72,
-                color: context.mallowColors.textSecondary,
+              const WatchImportIntro(
+                icon: 'assets/icons/watch.svg',
+                text: kWatchAddressIntro,
               ),
-              const SizedBox(height: MallowTheme.spacingSm),
-              Text(
-                'Enter the wallet you want to watch',
-                style: MallowTheme.uiMeta.copyWith(
-                  color: context.mallowColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: MallowTheme.spacingLg),
               MallowPillField(
                 controller: _controller,
                 hintText: 'Address or .sns/.skr/.eth domain',
@@ -177,16 +156,6 @@ class _WatchAddressScreenState extends State<WatchAddressScreen> {
                     ),
                   ),
                 ),
-                if (SolanaNameResolver.notice(_controller.text)
-                    case final notice?) ...[
-                  const SizedBox(height: MallowTheme.spacingSm),
-                  Text(
-                    notice,
-                    style: MallowTheme.uiCaption.copyWith(
-                      color: context.mallowColors.warning,
-                    ),
-                  ),
-                ],
               ],
               const Spacer(),
               MallowButton(
@@ -200,6 +169,22 @@ class _WatchAddressScreenState extends State<WatchAddressScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// Records the import, so a first run that starts with a watch address
+  /// still shows in the onboarding funnel. Guarded on registration so widget
+  /// tests need no analytics service.
+  void _trackImported(Chain chain) {
+    if (!sl.isRegistered<AnalyticsService>()) return;
+    unawaited(
+      sl<AnalyticsService>().track(
+        AnalyticsEvent.walletImported,
+        properties: {
+          AnalyticsProp.chain: AnalyticsChain.fromChain(chain).wire,
+          AnalyticsProp.method: 'watch_address',
+        },
       ),
     );
   }
@@ -273,19 +258,34 @@ class _WatchAddressScreenState extends State<WatchAddressScreen> {
         await session.switchToWallet(wallet.id);
       }
 
-      if (mounted) {
-        if (backupFailed) {
-          AppSnackBar.show(
-            context,
-            'Watch wallet added. Its recovery data will be updated the next '
-            'time your wallets change.',
-          );
-        } else {
-          AppSnackBar.show(context, 'Watch wallet added');
-        }
-        DrawerSignal.showAccountsOnNextOpen = true;
-        context.go(AppRoutes.home);
+      _trackImported(wallet.chainEnum);
+
+      // As the first wallet on the device (reached from the welcome screen's
+      // "More options"), a watch wallet continues into the app-lock setup like
+      // every other first import. When the address belongs to a mallow
+      // profile, the session starts on that profile rather than on the
+      // watch wallet's own account.
+      final authNotifier = sl<AuthStateNotifier>();
+      final isFirstImport = !authNotifier.hasCompletedOnboarding;
+      if (isFirstImport) await session.adoptImportedProfile();
+
+      if (!mounted) return;
+      if (isFirstImport) {
+        authNotifier.onWalletCreated();
+        context.go(AppRoutes.biometricSetup);
+        return;
       }
+      if (backupFailed) {
+        AppSnackBar.show(
+          context,
+          'Watch wallet added. Its recovery data will be updated the next '
+          'time your wallets change.',
+        );
+      } else {
+        AppSnackBar.show(context, 'Watch wallet added');
+      }
+      DrawerSignal.showAccountsOnNextOpen = true;
+      context.go(AppRoutes.home);
     } on GraphSyncException {
       // Reached only when the row the add wrote cannot be read back. The
       // exception's own text carries the raw platform error, so it gets

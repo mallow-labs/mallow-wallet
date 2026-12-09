@@ -42,7 +42,7 @@ void main() {
     expect(result.quote, isNull);
     expect(result.reason, 'Order changed');
   });
-  test('client uses v2 paths, query keys, and both debit ceilings', () async {
+  test('client uses v3 paths, query keys, and both debit ceilings', () async {
     final requests = <RequestOptions>[];
     final dio = Dio()
       ..interceptors.add(
@@ -63,10 +63,10 @@ void main() {
           },
         ),
       );
-    final client = MallowApiV2Client(dio, baseUrl: 'https://api.example.com/v2');
+    final client = MallowApiV2Client(dio, baseUrl: 'https://api.example.com');
     final response = await client.quoteMagicEdenBuy('mint', 'buyer');
     expect(response.result.quote!.sellerPrice, '18446744073709551615');
-    expect(requests.first.uri.path, '/v2/magic-eden/quote');
+    expect(requests.first.uri.path, '/v3/magic-eden/quote');
     expect(requests.first.queryParameters, {'mintAccount': 'mint', 'buyer': 'buyer'});
     await client.buyMagicEdenTx(
       const MagicEdenBuyTxRequest(
@@ -78,7 +78,7 @@ void main() {
         maxSolDebitLamports: '120',
       ),
     );
-    expect(requests.last.uri.path, '/v2/tx/magic-eden/buy');
+    expect(requests.last.uri.path, '/v3/tx/magic-eden/buy');
     expect(requests.last.data, {
       'buyer': 'buyer',
       'orderId': 'order',

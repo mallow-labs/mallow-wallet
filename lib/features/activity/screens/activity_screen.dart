@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:mallow_api/mallow_api.dart' as api;
@@ -21,6 +22,7 @@ import '../../../shared/widgets/loading_indicator.dart';
 import '../data/activity_repository.dart';
 import '../services/activity_refresh_signal.dart';
 import '../services/pending_tx_actions.dart';
+import '../utils/activity_helpers.dart';
 import '../widgets/activity_day_header.dart';
 import '../widgets/activity_list_item.dart';
 import '../widgets/pending_activity_section.dart';
@@ -29,17 +31,74 @@ import 'activity_detail_screen.dart';
 
 const _kActivityPageSize = 50;
 
+/// How many empty pages in a row are passed over in one load.
+const _kMaxEmptyPages = 5;
+
+/// How many pages of the feed are searched for an [ActivityFocus].
+const _kFocusSearchPages = 5;
+
+/// How long after the sheet opens a focus may still open its detail. Past
+/// this the user is reading the list, and a detail sliding in over it would
+/// be an interruption.
+const _kFocusPatience = Duration(seconds: 20);
+
+/// How long before its notification a transfer can have happened: the
+/// detectors report within minutes, and this leaves room for a queue that was
+/// behind.
+const _kFocusLead = Duration(days: 1);
+
+/// How recent a focus must be for the feed to be asked again when it does not
+/// hold the transaction yet, how long to wait before asking, and how often.
+const _kFocusFreshFor = Duration(minutes: 5);
+const _kFocusRetryDelay = Duration(seconds: 3);
+const _kFocusRetries = 2;
+
+/// A transaction the activity sheet opens straight into, once the feed has
+/// its row.
+class ActivityFocus {
+  const ActivityFocus({required this.signature, this.since});
+
+  /// The transaction, as an activity row names it: a Solana signature, an EVM
+  /// hash or a Tezos operation hash.
+  final String signature;
+
+  /// A time the transaction is no newer than, if known. Rows much older than
+  /// it are not searched.
+  final DateTime? since;
+
+  /// The row of [items] for this transaction, or null. The incoming row wins
+  /// when a transaction has two, as one between two wallets of the session
+  /// does.
+  api.Activity? rowIn(List<api.Activity> items) {
+    final rows = items.where((a) => _sameTransaction(a.signature, signature));
+    return rows.firstWhereOrNull(isActivityIncoming) ?? rows.firstOrNull;
+  }
+
+  /// EVM hashes are hex, which two sources may case differently. Every other
+  /// id is case-sensitive.
+  static bool _sameTransaction(String a, String b) =>
+      a == b || (a.startsWith('0x') && a.toLowerCase() == b.toLowerCase());
+}
+
 /// Opens the activity sheet as a full-screen modal bottom sheet.
-Future<void> showActivitySheet(BuildContext context) async {
+///
+/// With a [focus], the sheet opens its list as usual and slides that
+/// transaction's detail in as soon as the feed holds it.
+Future<void> showActivitySheet(
+  BuildContext context, {
+  ActivityFocus? focus,
+}) async {
   await showFullScreenSheet<void>(
     context: context,
-    child: const _ActivitySheet(),
+    child: _ActivitySheet(focus: focus),
   );
 }
 
 /// The full-screen activity sheet with nested detail navigation.
 class _ActivitySheet extends StatefulWidget {
-  const _ActivitySheet();
+  const _ActivitySheet({this.focus});
+
+  final ActivityFocus? focus;
 
   @override
   State<_ActivitySheet> createState() => _ActivitySheetState();
@@ -105,7 +164,7 @@ class _ActivitySheetState extends State<_ActivitySheet>
     // List stays mounted to preserve scroll position; detail slides on top.
     return Stack(
       children: [
-        _ActivityListView(onActivityTap: _showDetail),
+        _ActivityListView(onActivityTap: _showDetail, focus: widget.focus),
         if (_selectedActivity != null)
           SlideTransition(
             position: _slideAnimation,
@@ -127,9 +186,12 @@ class _ActivitySheetState extends State<_ActivitySheet>
 
 /// The scrollable activity list view inside the sheet.
 class _ActivityListView extends StatefulWidget {
-  const _ActivityListView({required this.onActivityTap});
+  const _ActivityListView({required this.onActivityTap, this.focus});
 
   final ValueChanged<api.Activity> onActivityTap;
+
+  /// A transaction to open the detail of once the feed holds it.
+  final ActivityFocus? focus;
 
   @override
   State<_ActivityListView> createState() => _ActivityListViewState();
@@ -171,10 +233,30 @@ class _ActivityListViewState extends State<_ActivityListView> {
   /// was just inserted while its refresh is in flight.
   final Map<String, api.Activity> _optimisticActivities = {};
 
+  /// The transaction still to be opened, and null once it has been, or once
+  /// the search for it ended. See [_seekFocus].
+  ActivityFocus? _focus;
+  StreamSubscription<PaginationState<api.Activity>>? _focusSub;
+  Timer? _focusRetry;
+  int _focusRetries = 0;
+
+  /// Set once the feed has been searched downwards. A transfer asked for
+  /// again because the feed did not hold it yet can only arrive at the top.
+  bool _focusSearchedDown = false;
+  late final DateTime _openedAt;
+
+  /// Whether the list holds a first page the backend answered, as opposed to
+  /// the cached one it is seeded with. Only then does a missing row mean the
+  /// feed's first page does not have it.
+  bool _feedAnswered = false;
+
   @override
   void initState() {
     super.initState();
+    _openedAt = DateTime.now();
+    _focus = widget.focus;
     _bloc = _buildBloc();
+    if (_focus != null) _focusSub = _bloc.stream.listen(_seekFocus);
     _paginationListener = PaginationScrollListener(
       controller: _scrollController,
       onLoadMore: () => _bloc.add(const PaginationLoadMoreRequested()),
@@ -209,6 +291,7 @@ class _ActivityListViewState extends State<_ActivityListView> {
 
   @override
   void dispose() {
+    _endFocus();
     unawaited(_refreshSignalSub?.cancel());
     _paginationListener.detach();
     _scrollController.dispose();
@@ -229,7 +312,7 @@ class _ActivityListViewState extends State<_ActivityListView> {
         }
         final cacheKey = addressScopeKey(addresses);
         try {
-          final response = await repo.getActivities(
+          var response = await repo.getActivities(
             addresses: addresses,
             page: page,
             limit: _kActivityPageSize,
@@ -238,11 +321,30 @@ class _ActivityListViewState extends State<_ActivityListView> {
             // cursor on a refresh that re-enters page 0.
             before: page == 0 ? null : _lastSignature,
           );
+          // The backend leaves out transactions that are not the user's, so a
+          // page can be empty with more behind it. Showing it would claim there
+          // is no activity, or stop the list where there is nothing to scroll.
+          for (
+            var skipped = 0;
+            response.result.isEmpty &&
+                response.pagination.hasMore &&
+                response.pagination.lastSignature != null &&
+                skipped < _kMaxEmptyPages;
+            skipped++
+          ) {
+            response = await repo.getActivities(
+              addresses: addresses,
+              page: page,
+              limit: _kActivityPageSize,
+              before: response.pagination.lastSignature,
+            );
+          }
           _lastSignature = response.pagination.lastSignature;
+          if (page == 0) _feedAnswered = true;
           final activities = page == 0
               ? _mergeOptimistic(response.result)
               : response.result;
-          await repo.cacheActivities(cacheKey, activities);
+          unawaited(repo.cacheActivities(cacheKey, activities));
           return PaginatedPage(
             items: activities,
             hasMore: response.pagination.hasMore,
@@ -267,6 +369,81 @@ class _ActivityListViewState extends State<_ActivityListView> {
         }
       },
     );
+  }
+
+  /// Open the detail of the transaction the sheet was opened for, as soon as
+  /// a list holds its row, and look for it while none does.
+  ///
+  /// Called with every state of the feed. A cached list may already hold the
+  /// row. Once the backend has answered, the search goes on down the feed for
+  /// as long as its rows could still be newer than the transaction, a few
+  /// pages at most. A transfer the feed does not hold yet (a push can beat the
+  /// indexer) is asked for again shortly, a few times. After that the list
+  /// stays as it is: the user is where the transfer will show.
+  void _seekFocus(PaginationState<api.Activity> state) {
+    final focus = _focus;
+    if (focus == null) return;
+    if (DateTime.now().difference(_openedAt) > _kFocusPatience) {
+      return _endFocus();
+    }
+    if (state is PaginationError<api.Activity>) return _endFocus();
+    if (state is! PaginationLoaded<api.Activity>) return;
+
+    final row = focus.rowIn(state.items);
+    if (row != null) {
+      _endFocus();
+      widget.onActivityTap(row);
+      return;
+    }
+    // A request is in flight, or the list is still the cached one.
+    if (state.isRefreshing || state.isLoadingMore || !_feedAnswered) return;
+    if (state.loadMoreError != null) return _endFocus();
+
+    if (!_focusSearchedDown &&
+        state.hasMore &&
+        _bloc.currentPage < _kFocusSearchPages - 1 &&
+        _mayBeFurtherDown(state.items, focus)) {
+      _bloc.add(const PaginationLoadMoreRequested());
+      return;
+    }
+
+    final since = focus.since;
+    final fresh =
+        since == null || DateTime.now().difference(since) < _kFocusFreshFor;
+    if (!fresh || _focusRetries >= _kFocusRetries) return _endFocus();
+    _focusSearchedDown = true;
+    _focusRetries++;
+    _focusRetry?.cancel();
+    _focusRetry = Timer(_kFocusRetryDelay, () {
+      if (mounted && _focus != null) {
+        _bloc.add(const PaginationRefreshRequested());
+      }
+    });
+  }
+
+  /// Whether rows below [items] could still be the focused transaction's. The
+  /// feed is newest first, so once its last row is older than the transaction
+  /// can be, nothing further down is it. With no time to go by, the first
+  /// page is all that is searched.
+  bool _mayBeFurtherDown(List<api.Activity> items, ActivityFocus focus) {
+    final since = focus.since;
+    if (since == null || items.isEmpty) return false;
+    return !items.last.dateTime.isBefore(since.subtract(_kFocusLead));
+  }
+
+  void _endFocus() {
+    _focus = null;
+    _focusRetry?.cancel();
+    _focusRetry = null;
+    unawaited(_focusSub?.cancel());
+    _focusSub = null;
+  }
+
+  /// A row the user tapped. It also ends a search still running: they chose
+  /// what to read.
+  void _openRow(api.Activity activity) {
+    _endFocus();
+    widget.onActivityTap(activity);
   }
 
   /// The session's owner addresses — the set the feed aggregates over. Scoped
@@ -477,21 +654,41 @@ class _ActivityListViewState extends State<_ActivityListView> {
           ),
         ];
       }
-      // A flat list with day headers inserted where the date changes. This
-      // preserves the API's sort order so paginated items always append at
-      // the bottom instead of being re-grouped into earlier day buckets.
-      final items = _buildFlatItems(state.items);
+      // A lightweight flat row model with day headers inserted where the date
+      // changes. Widgets are built lazily inside SliverList.builder instead of
+      // eagerly constructing every row inside build().
+      final rows = _flatRowsFor(state.items);
       final itemCount =
-          items.length + (state.hasMore || state.isLoadingMore ? 1 : 0);
+          rows.length + (state.hasMore || state.isLoadingMore ? 1 : 0);
       return [
         SliverPadding(
           padding: const EdgeInsets.only(bottom: 40),
-          sliver: SliverList.builder(
-            itemCount: itemCount,
-            itemBuilder: (context, index) {
-              if (index < items.length) return items[index];
-              return const _ActivitySkeletonItem();
-            },
+          sliver: SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (context, index) {
+                if (index >= rows.length) return const _ActivitySkeletonItem();
+                return switch (rows[index]) {
+                  _ActivityDayRow(:final day) => ActivityDayHeader(date: day),
+                  _ActivityEntryRow(:final activity) => Column(
+                    children: [
+                      ActivityListItem(
+                        activity: activity,
+                        onTap: () => _openRow(activity),
+                      ),
+                      Divider(
+                        height: 1,
+                        indent: MallowTheme.spacing20,
+                        endIndent: MallowTheme.spacing20,
+                        color: context.mallowColors.dividerLight,
+                      ),
+                    ],
+                  ),
+                };
+              },
+              childCount: itemCount,
+              addAutomaticKeepAlives: false,
+              addRepaintBoundaries: false,
+            ),
           ),
         ),
       ];
@@ -499,8 +696,12 @@ class _ActivityListViewState extends State<_ActivityListView> {
     return const [];
   }
 
-  List<Widget> _buildFlatItems(List<api.Activity> activities) {
-    final items = <Widget>[];
+  List<api.Activity>? _cachedFlatSource;
+  List<_ActivityFlatRow> _cachedFlatRows = const [];
+
+  List<_ActivityFlatRow> _flatRowsFor(List<api.Activity> activities) {
+    if (identical(_cachedFlatSource, activities)) return _cachedFlatRows;
+    final rows = <_ActivityFlatRow>[];
     DateTime? currentDay;
 
     for (final activity in activities) {
@@ -512,30 +713,15 @@ class _ActivityListViewState extends State<_ActivityListView> {
 
       if (day != currentDay) {
         currentDay = day;
-        items.add(ActivityDayHeader(date: day));
+        rows.add(_ActivityDayRow(day));
       }
 
-      items.add(
-        Builder(
-          builder: (context) => Column(
-            children: [
-              ActivityListItem(
-                activity: activity,
-                onTap: () => widget.onActivityTap(activity),
-              ),
-              Divider(
-                height: 1,
-                indent: MallowTheme.spacing20,
-                endIndent: MallowTheme.spacing20,
-                color: context.mallowColors.dividerLight,
-              ),
-            ],
-          ),
-        ),
-      );
+      rows.add(_ActivityEntryRow(activity));
     }
 
-    return items;
+    _cachedFlatSource = activities;
+    _cachedFlatRows = rows;
+    return rows;
   }
 
   bool _isRefreshing(PaginationState<api.Activity> state) =>
@@ -689,4 +875,18 @@ class _ActivityScreenState extends State<ActivityScreen> {
   Widget build(BuildContext context) {
     return Scaffold(backgroundColor: context.mallowColors.bgPrimary);
   }
+}
+
+sealed class _ActivityFlatRow {
+  const _ActivityFlatRow();
+}
+
+final class _ActivityDayRow extends _ActivityFlatRow {
+  const _ActivityDayRow(this.day);
+  final DateTime day;
+}
+
+final class _ActivityEntryRow extends _ActivityFlatRow {
+  const _ActivityEntryRow(this.activity);
+  final api.Activity activity;
 }

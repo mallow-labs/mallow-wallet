@@ -126,8 +126,16 @@ Future<void> showSendSheet(
           BlocProvider.value(value: tokenBalanceBloc)
         else
           BlocProvider(
-            create: (_) =>
-                sl<TokenBalanceBloc>()..add(const TokenBalanceEvent.load()),
+            // Aggregate across every wallet in the session so entry points
+            // without the tokens tab's bloc (FAB → Tokens → Send, QR scan,
+            // payment requests) match the portfolio's aggregated totals and
+            // surface tokens held on non-active wallets in the same account or
+            // profile. Once a token is picked, [_resolveSources] / [_setSource]
+            // narrow the spendable balance and confirm-time guards to the
+            // single funding wallet.
+            create: (_) => sl<TokenBalanceBloc>()
+              ..aggregateAcrossSession = true
+              ..add(const TokenBalanceEvent.load()),
           ),
         BlocProvider(create: (_) => sl<SendBloc>()),
       ],
@@ -925,75 +933,79 @@ class _SendSheetState extends State<SendSheet> {
     _resolveDebounce?.cancel();
     final trimmed = value.trim();
 
-    setState(() {
-      _addressError = null;
-      _resolvedAddress = null;
-      _isResolving = false;
-      _pickedProfile = false;
-    });
+    String? nextAddressError;
+    var nextIsResolving = false;
+    String? dispatchRecipient;
+    (String, Future<String?> Function(String))? pendingDomainResolve;
 
     if (trimmed.isEmpty) {
       _recipientSearch.close();
-      return;
-    }
-
-    // A username search and address validation are mutually exclusive readings
-    // of the same text. Running both would print "Invalid Solana address" under
-    // an open dropdown of matching users, because `alice` is not an address.
-    // The dropdown's own empty state carries the no-match case instead.
-    _recipientSearch.onInput(trimmed, _chain);
-    if (_recipientSearch.isOpen) return;
-
-    // Tezos recipients are Base58Check tz1/2/3/KT1 — no domain resolution.
-    if (_chain == Chain.tezos) {
-      if (!isValidTezosAddress(trimmed)) {
-        setState(() => _addressError = 'Invalid Tezos address');
-        return;
+    } else {
+      // A username search and address validation are mutually exclusive readings
+      // of the same text. Running both would print "Invalid Solana address" under
+      // an open dropdown of matching users, because `alice` is not an address.
+      // The dropdown's own empty state carries the no-match case instead.
+      _recipientSearch.onInput(trimmed, _chain);
+      if (!_recipientSearch.isOpen) {
+        if (_chain == Chain.tezos) {
+          // Tezos recipients are Base58Check tz1/2/3/KT1 — no domain resolution.
+          if (!isValidTezosAddress(trimmed)) {
+            nextAddressError = 'Invalid Tezos address';
+          } else {
+            dispatchRecipient = trimmed;
+          }
+        } else if (_chain == Chain.ethereum) {
+          // Ethereum recipients are `0x` + 40 hex, or a `.eth` ENS domain
+          // resolved via ENS (debounced) — mirroring the Solana name path below.
+          if (EnsResolver.isEthDomain(trimmed)) {
+            nextIsResolving = true;
+            pendingDomainResolve = (trimmed, EnsResolver.resolve);
+          } else {
+            // EIP-55 aware: a mixed-case address whose checksum doesn't match
+            // is a mistyped address, and nothing downstream can catch it (the
+            // calldata assertion compares against this same string). Rejected
+            // here, at the form gate, so it can never reach the biometric prompt.
+            final ethError = evmRecipientError(trimmed);
+            if (ethError != null) {
+              nextAddressError = ethError;
+            } else {
+              dispatchRecipient = trimmed;
+            }
+          }
+        } else if (SolanaNameResolver.isDomain(trimmed)) {
+          nextIsResolving = true;
+          pendingDomainResolve = (trimmed, SolanaNameResolver.resolve);
+        } else if (!SecurityUtils.isValidSolanaAddress(trimmed)) {
+          nextAddressError = 'Invalid Solana address';
+        } else {
+          dispatchRecipient = trimmed;
+        }
       }
-      context.read<SendBloc>().add(SendEvent.setRecipient(trimmed));
-      return;
     }
 
-    // Ethereum recipients are `0x` + 40 hex, or a `.eth` ENS domain resolved
-    // via ENS (debounced) — mirroring the Solana name path below.
-    if (_chain == Chain.ethereum) {
-      if (EnsResolver.isEthDomain(trimmed)) {
-        _resolveDomain(trimmed, EnsResolver.resolve);
-        return;
-      }
-      // EIP-55 aware: a mixed-case address whose checksum doesn't match is a
-      // mistyped address, and nothing downstream can catch it (the calldata
-      // assertion compares against this same string). Rejected here, at the
-      // form gate, so it can never reach the biometric prompt.
-      final ethError = evmRecipientError(trimmed);
-      if (ethError != null) {
-        setState(() => _addressError = ethError);
-        return;
-      }
-      context.read<SendBloc>().add(SendEvent.setRecipient(trimmed));
-      return;
-    }
+    setState(() {
+      _addressError = nextAddressError;
+      _resolvedAddress = null;
+      _isResolving = nextIsResolving;
+      _pickedProfile = false;
+    });
 
-    if (SolanaNameResolver.isDomain(trimmed)) {
-      _resolveDomain(trimmed, SolanaNameResolver.resolve);
-      return;
+    if (pendingDomainResolve != null) {
+      _scheduleDomainResolve(pendingDomainResolve.$1, pendingDomainResolve.$2);
+    } else if (dispatchRecipient != null) {
+      context.read<SendBloc>().add(SendEvent.setRecipient(dispatchRecipient));
     }
-
-    if (!SecurityUtils.isValidSolanaAddress(trimmed)) {
-      setState(() => _addressError = 'Invalid Solana address');
-      return;
-    }
-
-    context.read<SendBloc>().add(SendEvent.setRecipient(trimmed));
   }
 
   /// Debounced domain resolution shared by the Solana (`.sns`/`.sol`/`.skr`)
-  /// and ENS (`.eth`) paths: shows the Resolving state, resolves via [resolve]
-  /// 500 ms after the last keystroke, and on success stores the resolved
-  /// address and hands it to [SendBloc]. The controller-text guards drop a
-  /// resolution whose input has since changed.
-  void _resolveDomain(String domain, Future<String?> Function(String) resolve) {
-    setState(() => _isResolving = true);
+  /// and ENS (`.eth`) paths: resolves via [resolve] 500 ms after the last
+  /// keystroke, and on success stores the resolved address and hands it to
+  /// [SendBloc]. The controller-text guards drop a resolution whose input has
+  /// since changed.
+  void _scheduleDomainResolve(
+    String domain,
+    Future<String?> Function(String) resolve,
+  ) {
     _resolveDebounce = Timer(const Duration(milliseconds: 500), () async {
       if (_addressController.text.trim() != domain) return;
       final resolved = await resolve(domain);
@@ -1187,6 +1199,11 @@ class _SendSheetState extends State<SendSheet> {
   }
 
   void _onAmountNext() {
+    final computingMax = context.read<SendBloc>().state.maybeMap(
+      input: (s) => s.isComputingMax,
+      orElse: () => false,
+    );
+    if (computingMax) return;
     final amount = double.tryParse(_amountController.text);
     if (amount == null || amount <= 0) {
       _amountFocusNode.requestFocus();
@@ -1208,6 +1225,8 @@ class _SendSheetState extends State<SendSheet> {
     // native-vs-token discriminator — same cell the execute path will pass.
     final cell = sendFlowKey(_chain, isNative: ready.token == null);
     if (await guardFlowDisabled(context, cell)) return;
+    if (!mounted) return;
+    if (!await _recipientNameStillResolves(ready.recipient)) return;
     if (!mounted) return;
 
     if (_chain == Chain.tezos) {
@@ -1273,6 +1292,56 @@ class _SendSheetState extends State<SendSheet> {
     // Done action closes the flow and its Back morphs to the amount step.
     setState(() => _inPipeline = true);
     context.read<SendBloc>().add(const SendEvent.execute());
+  }
+
+  bool _rechecking = false;
+
+  /// When the recipient was typed as a name (`.sol`, `.sns`, `.skr`, `.eth`),
+  /// resolves it again, skipping every cache, just before the send: the
+  /// address on the confirm step was read when the name was typed, and a name
+  /// can be moved to another wallet (a tokenized name sold, a record edited)
+  /// in between. True when the name still points at [recipient], or when the
+  /// recipient was not a name. Otherwise it says so and stops the send.
+  Future<bool> _recipientNameStillResolves(String recipient) async {
+    if (_pickedProfile || _rechecking) return !_rechecking;
+    final name = _addressController.text.trim();
+    final Future<String?> Function()? lookUp = switch (_chain) {
+      Chain.ethereum when EnsResolver.isEthDomain(name) =>
+        () => EnsResolver.resolve(name, fresh: true),
+      Chain.solana when SolanaNameResolver.isDomain(name) =>
+        () => SolanaNameResolver.resolve(name, fresh: true),
+      _ => null,
+    };
+    if (lookUp == null) return true;
+    _rechecking = true;
+    final String? now;
+    try {
+      now = await lookUp();
+    } finally {
+      _rechecking = false;
+    }
+    if (!mounted) return false;
+    final same =
+        now != null &&
+        (_chain == Chain.ethereum
+            ? now.toLowerCase() == recipient.toLowerCase()
+            : now == recipient);
+    if (same) return true;
+    AppSnackBar.show(
+      context,
+      now == null
+          ? "Couldn't confirm where $name points right now. Nothing was sent."
+          : '$name now points to a different address. Nothing was sent: '
+                'check the recipient again.',
+    );
+    if (now != null) {
+      // Back to the recipient, read afresh, so the user sees the name's new
+      // address and has to choose to go on with it.
+      context.read<SendBloc>().add(const SendEvent.reset());
+      setState(() => _step = _SendStep.recipient);
+      _onAddressChanged(name);
+    }
+    return false;
   }
 
   /// Confirm-time balance guard for Tezos. Native XTZ needs `amount + fee` in
@@ -1656,6 +1725,10 @@ class _SendSheetState extends State<SendSheet> {
           fiatText: _amountFiatText(),
           isValidating: state.maybeMap(
             input: (s) => s.isValidating,
+            orElse: () => false,
+          ),
+          isComputingMax: state.maybeMap(
+            input: (s) => s.isComputingMax,
             orElse: () => false,
           ),
           onChanged: _onAmountChanged,

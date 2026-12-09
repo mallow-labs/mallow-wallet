@@ -33,6 +33,9 @@ const _dropSocialIdentityColumn = [
   'ALTER TABLE wallets DROP COLUMN social_identity_id;',
 ];
 
+/// Undo the v27 step on a database created at the current schema.
+const _dropLastUsedColumn = ['ALTER TABLE wallets DROP COLUMN last_used_at;'];
+
 void main() {
   late Directory tempDir;
   late File dbFile;
@@ -67,6 +70,12 @@ void main() {
     );
     for (final wallet in extraWallets) {
       await db.upsertWalletEntry(wallet);
+    }
+    // Every version below 27 predates the wallets' last-used time.
+    if (version >= 17 && version < 27) {
+      for (final statement in _dropLastUsedColumn) {
+        await db.customStatement(statement);
+      }
     }
     // Every version below 26 predates the sign-in identity of a vault link.
     if (version >= 17 && version < 26) {
@@ -242,6 +251,67 @@ void main() {
       addTearDown(db.close);
       await db.upsertWalletEntry(social('fresh'));
       expect((await db.getWalletById('fresh'))?.legacySocial, isFalse);
+    });
+  });
+
+  group('upgrade to schema 27 adds the wallets\' last-used time', () {
+    WalletsCompanion hd(String id, int createdAt) => WalletsCompanion.insert(
+      id: id,
+      address: 'addr-$id',
+      name: 'Account',
+      walletType: 'hd',
+      createdAt: createdAt,
+    );
+
+    test('from 26: every row survives, unused, ranked by creation', () async {
+      await seedDbAtVersion(
+        26,
+        extraWallets: [hd('older', 1600000000), hd('newer', 1800000000)],
+      );
+
+      final db = MallowDatabase.forTesting(NativeDatabase(dbFile));
+      addTearDown(db.close);
+
+      final wallets = await db.getWalletsByRecentUse();
+      expect(wallets.map((w) => w.id), ['newer', 'wallet-1', 'older']);
+      expect(wallets.map((w) => w.lastUsedAt), everyElement(null));
+
+      // A stamp ranks a wallet ahead of every unused one, and the latest
+      // stamp first.
+      await db.markWalletsUsed(['older'], 1900000000);
+      await db.markWalletsUsed(['wallet-1', 'missing'], 1950000000);
+      expect((await db.getWalletsByRecentUse()).map((w) => w.id), [
+        'wallet-1',
+        'older',
+        'newer',
+      ]);
+    });
+
+    test('from 23, the last released schema, through every step', () async {
+      await seedDbAtVersion(23);
+
+      final db = MallowDatabase.forTesting(NativeDatabase(dbFile));
+      addTearDown(db.close);
+
+      await db.markWalletsUsed(['wallet-1'], 1900000000);
+      expect((await db.getWalletById('wallet-1'))?.lastUsedAt, 1900000000);
+    });
+
+    test('killed after the column was added and before the version was '
+        'written, the step runs again', () async {
+      await seedDbAtVersion(
+        26,
+        downgradeStatements: [
+          'ALTER TABLE wallets ADD COLUMN last_used_at INTEGER;',
+        ],
+      );
+
+      final db = MallowDatabase.forTesting(NativeDatabase(dbFile));
+      addTearDown(db.close);
+
+      expect(await db.getAllWallets(), hasLength(1));
+      final version = await db.customSelect('PRAGMA user_version').getSingle();
+      expect(version.read<int>('user_version'), db.schemaVersion);
     });
   });
 
@@ -552,6 +622,9 @@ void main() {
         cachedAt: Value(DateTime.now().millisecondsSinceEpoch ~/ 1000),
       ),
     ]);
+    await seed.customStatement(
+      'DROP INDEX IF EXISTS cached_jupiter_token_list_volume;',
+    );
     await seed.customStatement(
       'ALTER TABLE cached_jupiter_token_list DROP COLUMN daily_volume;',
     );

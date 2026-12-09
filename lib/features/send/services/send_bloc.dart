@@ -134,6 +134,10 @@ sealed class SendState with _$SendState {
     @Default(kBaseSolanaTxFeeLamports) int estimatedFeeLamports,
     @Default(0) int ataRentLamports,
     @Default(false) bool isEstimatingFee,
+
+    /// A Max tap is reading the balance and pricing the fee; the amount step
+    /// shows it on the Max chip and holds the amount until it lands.
+    @Default(false) bool isComputingMax,
   }) = SendInput;
 
   const factory SendState.ready({
@@ -484,6 +488,7 @@ class SendBloc extends Bloc<SendEvent, SendState> {
     final rent = await _fetchAtaRentIfMissing(
       recipient: recipient,
       token: token,
+      useCache: true,
     );
 
     // Bail if the recipient/token changed under us (e.g. fast retyping).
@@ -502,12 +507,51 @@ class SendBloc extends Bloc<SendEvent, SendState> {
     );
   }
 
+  int? _cachedAtaRentLamports;
+
+  /// Whether a destination token account exists, keyed by the account's own
+  /// address, for this send-sheet session. The address is derived from the
+  /// owner, the mint and the token program, so an answer for the classic-seed
+  /// account can never be served for the Token-2022 one.
+  ///
+  /// Only the fee pre-estimate on the amount step reads it. The review and
+  /// the simulation read the chain every time: they are what the user commits
+  /// on, and the recipient may have been funded since the estimate.
+  ///
+  /// Written only by a read that succeeded. See [_fetchAtaRentIfMissing] for
+  /// the one answer that is not kept even then.
+  final Map<String, bool> _destAtaExistsCache = {};
+
+  /// Resolved SPL holding + simulated compute units from `_onSimulate`, keyed
+  /// by `$source|$recipient|$mint|$amount` so `_onExecute` avoids repeating
+  /// `getTokenAccountsByOwner`, `getAccountInfo(destAta)`, and
+  /// `simulateTransaction` seconds later.
+  ({
+    String key,
+    OwnedTokenAccount holding,
+    bool destAtaExists,
+    int? unitsConsumed,
+  })?
+  _lastSplSim;
+
   /// Returns the rent-exempt minimum for the destination ATA when it does
   /// not exist yet, or `0` when it already exists. Returns `null` on lookup
   /// failure so callers can fall back to the static base fee.
+  ///
+  /// [useCache] lets the amount step's pre-estimate reuse an answer this sheet
+  /// already has. The review passes false and reads the chain.
+  ///
+  /// The token program here comes from
+  /// [SolanaRpcService.getTokenProgramTypeForMint], which answers classic SPL
+  /// when its own read fails. For a Token-2022 mint that derives an address
+  /// nothing will ever live at, and the probe then says "missing". A "missing"
+  /// from this path therefore cannot be told from that fallback, and is not
+  /// kept. "Exists" is kept: an account found at the derived address proves
+  /// the derivation.
   Future<int?> _fetchAtaRentIfMissing({
     required String recipient,
     required TokenBalance token,
+    required bool useCache,
   }) async {
     try {
       final destKey = Ed25519HDPublicKey.fromBase58(recipient);
@@ -515,19 +559,29 @@ class SendBloc extends Bloc<SendEvent, SendState> {
       final programType = await _rpcService.getTokenProgramTypeForMint(
         token.mint,
       );
-      final ata = await findAssociatedTokenAddress(
+      final ata = (await findAssociatedTokenAddress(
         owner: destKey,
         mint: mintKey,
         tokenProgramType: programType,
-      );
-      // base64 required: base58 (the RPC default) rejects the 165-byte token
-      // account, throwing for any recipient that already holds an ATA.
-      final info = await _rpcService.getAccountInfo(
-        ata.toBase58(),
-        encoding: Encoding.base64,
-      );
-      if (info.value != null) return 0;
-      return _rpcService.getMinimumBalanceForRentExemption(_ataAccountSize);
+      )).toBase58();
+      var exists = useCache ? _destAtaExistsCache[ata] : null;
+      if (exists == null) {
+        // base64 required: base58 (the RPC default) rejects the 165-byte token
+        // account, throwing for any recipient that already holds an ATA.
+        final info = await _rpcService.getAccountInfo(
+          ata,
+          encoding: Encoding.base64,
+        );
+        exists = info.value != null;
+        if (exists) {
+          _destAtaExistsCache[ata] = true;
+        } else {
+          _destAtaExistsCache.remove(ata);
+        }
+      }
+      if (exists) return 0;
+      return _cachedAtaRentLamports ??= await _rpcService
+          .getMinimumBalanceForRentExemption(_ataAccountSize);
     } catch (_) {
       return null;
     }
@@ -538,12 +592,50 @@ class SendBloc extends Bloc<SendEvent, SendState> {
     Emitter<SendState> emit,
   ) async {
     final current = state;
-    if (current is! SendInput) return;
+    // A second tap while the first is still pricing would only race it.
+    if (current is! SendInput || current.isComputingMax) return;
 
     // Max recomputes the amount, invalidating any prepared Ethereum transfer
     // cached at the last review.
     _clearEthPrepared();
 
+    // Most branches read the balance from chain and price the fee before they
+    // have an amount — a native-SOL Max simulates the transfer — which takes
+    // long enough that the sheet has to show it is working.
+    emit(current.copyWith(isComputingMax: true));
+    String? maxAmount;
+    try {
+      maxAmount = await _maxAmountFor(current);
+    } finally {
+      // Applied to the state as it is now, not as it was at the tap. The
+      // result was priced for the recipient and token at the tap, so a change
+      // to either in the meantime discards it, and with it the SOL Max plan
+      // that priced it.
+      final latest = state;
+      if (latest is SendInput) {
+        final applies =
+            maxAmount != null &&
+            latest.recipient == current.recipient &&
+            latest.token == current.token;
+        if (applies) {
+          emit(
+            latest.copyWith(
+              amount: maxAmount,
+              amountError: null,
+              isComputingMax: false,
+            ),
+          );
+        } else {
+          if (maxAmount != null) _clearSolMaxPlan();
+          emit(latest.copyWith(isComputingMax: false));
+        }
+      }
+    }
+  }
+
+  /// The Max amount string for [current]'s token and recipient. See
+  /// [_onSetMaxAmount].
+  Future<String> _maxAmountFor(SendInput current) async {
     String maxAmount;
 
     if (_isTezos) {
@@ -570,9 +662,7 @@ class SendBloc extends Bloc<SendEvent, SendState> {
         // branches below do, so a hostile `decimals` cannot throw out of this
         // branch — it carries the guard rather than repeating it at both call
         // sites.
-        maxAmount = _cachedMaxAmount(token);
-        emit(current.copyWith(amount: maxAmount, amountError: null));
-        return;
+        return _cachedMaxAmount(token);
       }
       // Native XTZ: the full balance less what this exact transfer costs —
       // baker fee, any one-time reveal, and the storage burn a fresh
@@ -597,8 +687,7 @@ class SendBloc extends Bloc<SendEvent, SendState> {
       } catch (_) {
         maxAmount = '0';
       }
-      emit(current.copyWith(amount: maxAmount, amountError: null));
-      return;
+      return maxAmount;
     }
 
     if (_isEthereum) {
@@ -625,8 +714,7 @@ class SendBloc extends Bloc<SendEvent, SendState> {
       } catch (_) {
         maxAmount = '0';
       }
-      emit(current.copyWith(amount: maxAmount, amountError: null));
-      return;
+      return maxAmount;
     }
 
     final splToken = current.token;
@@ -664,7 +752,7 @@ class SendBloc extends Bloc<SendEvent, SendState> {
       maxAmount = await _solMaxSendable(current.recipient);
     }
 
-    emit(current.copyWith(amount: maxAmount, amountError: null));
+    return maxAmount;
   }
 
   /// The native-SOL Max amount for a transfer to [recipient]: the whole balance
@@ -831,7 +919,9 @@ class SendBloc extends Bloc<SendEvent, SendState> {
     Emitter<SendState> emit,
   ) async {
     final current = state;
-    if (current is! SendInput) return;
+    // Reviewing while a Max is still pricing would review the amount it is
+    // about to replace.
+    if (current is! SendInput || current.isComputingMax) return;
 
     emit(current.copyWith(isValidating: true));
 
@@ -871,6 +961,8 @@ class SendBloc extends Bloc<SendEvent, SendState> {
         final fetched = await _fetchAtaRentIfMissing(
           recipient: current.recipient,
           token: current.token!,
+          // Never the cached answer: this is the re-check.
+          useCache: false,
         );
         if (fetched != null) ataRent = fetched;
       }
@@ -1262,11 +1354,17 @@ class SendBloc extends Bloc<SendEvent, SendState> {
           current.amountString,
           current.token!.decimals,
         );
+        final simKey =
+            '${_sourceAddress ?? ''}|${current.recipient}|${current.token!.mint}|${current.amountString}';
+        final cachedSim = _lastSplSim?.key == simKey ? _lastSplSim : null;
         txBase64 = await _rpcService.buildSplTransferTx(
           destination: current.recipient,
           tokenMint: current.token!.mint,
           amount: TokenAmount.toInt(rawAmount),
           tags: _payTags,
+          preResolvedHolding: cachedSim?.holding,
+          preResolvedDestAtaExists: cachedSim?.destAtaExists,
+          preSimulatedUnits: cachedSim?.unitsConsumed,
         );
       }
       final execResult = await _executor.execute(
@@ -1701,16 +1799,24 @@ class SendBloc extends Bloc<SendEvent, SendState> {
 
         final instructions = <Instruction>[];
 
-        // Check if destination ATA exists. base64 encoding is required: the
-        // RPC default (base58) rejects account data over 128 bytes, and a
-        // token account is 165, so an existing ATA would fail the fetch.
+        // Check if destination ATA exists, on chain and not from the cache:
+        // the simulated transaction must be the one the builder will produce,
+        // and the recipient may have been funded since the amount step. base64
+        // encoding is required: the RPC default (base58) rejects account data
+        // over 128 bytes, and a token account is 165, so an existing ATA would
+        // fail the fetch. A failed read throws into the enclosing catch and is
+        // a failed simulation; nothing is recorded for it.
         final destAtaInfo = await _rpcService.getAccountInfo(
           destinationAta.toBase58(),
           encoding: Encoding.base64,
         );
-        if (destAtaInfo.value == null) {
+        final destAtaExists = destAtaInfo.value != null;
+        // The address was derived from the holding's own token program, so
+        // either answer is authoritative for it.
+        _destAtaExistsCache[destinationAta.toBase58()] = destAtaExists;
+        if (!destAtaExists) {
           instructions.add(
-            AssociatedTokenAccountInstruction.createAccount(
+            AssociatedTokenAccountInstruction.createAccountIdempotent(
               funder: sourceKey,
               address: destinationAta,
               owner: destinationKey,
@@ -1737,6 +1843,13 @@ class SendBloc extends Bloc<SendEvent, SendState> {
         );
 
         message = Message(instructions: instructions);
+        _lastSplSim = (
+          key:
+              '$sourceAddress|${current.recipient}|${current.token!.mint}|${current.amountString}',
+          holding: holding,
+          destAtaExists: destAtaExists,
+          unitsConsumed: null,
+        );
       }
 
       // Snapshot pre-balance and simulate so we can derive the actual SOL the
@@ -1750,6 +1863,14 @@ class SendBloc extends Bloc<SendEvent, SendState> {
         // (prior behavior) rather than degrading to a null delta.
         requirePreBalance: true,
       );
+      if (current.token != null && sim.result.success && _lastSplSim != null) {
+        _lastSplSim = (
+          key: _lastSplSim!.key,
+          holding: _lastSplSim!.holding,
+          destAtaExists: _lastSplSim!.destAtaExists,
+          unitsConsumed: sim.result.unitsConsumed,
+        );
+      }
       final netSol = sim.lamportsDelta == null ? null : -sim.lamportsDelta!;
 
       emit(

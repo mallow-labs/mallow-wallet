@@ -71,8 +71,9 @@ class FixedPriceFormScreen extends StatelessWidget {
             ),
         ),
         BlocProvider<TokenBalanceBloc>(
-          create: (_) =>
-              sl<TokenBalanceBloc>()..add(const TokenBalanceEvent.load()),
+          create: (_) => sl<TokenBalanceBloc>()
+            ..solanaOnly = true
+            ..add(const TokenBalanceEvent.load()),
         ),
       ],
       child: const _FixedPriceFormView(),

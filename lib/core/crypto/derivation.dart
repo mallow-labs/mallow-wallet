@@ -16,6 +16,7 @@ import 'package:solana/solana.dart';
 import 'package:wallet/wallet.dart' show EthereumAddress;
 import 'package:web3dart/web3dart.dart' hide bytesToHex, hexToBytes;
 
+import '../utils/background_isolate.dart';
 import 'tezos_forge.dart' show bytesToHex, hexToBytes;
 
 /// Payload for [_batchDeriveSolanaInIsolate]. Top-level so [compute] can
@@ -337,14 +338,21 @@ class MultiChainDerivation {
 
   /// Ethereum address (EIP-55 checksummed) at [index].
   /// Path: m/44'/60'/0'/0/[index].
-  static Future<String> getEthereumAddressAtIndex(
-    String mnemonic,
-    int index,
-  ) async {
-    final seed = bip39.mnemonicToSeed(mnemonic.trim().toLowerCase());
+  static Future<String> getEthereumAddressAtIndex(String mnemonic, int index) {
+    final normalized = mnemonic.trim().toLowerCase();
+    return runInBackgroundIsolate(_deriveEthereumAddressTask, (
+      mnemonic: normalized,
+      index: index,
+    ));
+  }
+
+  static String _deriveEthereumAddressTask(
+    ({String mnemonic, int index}) task,
+  ) {
+    final seed = bip39.mnemonicToSeed(task.mnemonic);
     return _ethAddressFromChainNode(
       bip32.BIP32.fromSeed(seed).derivePath(_ethChainPath),
-      index,
+      task.index,
     );
   }
 
@@ -366,6 +374,29 @@ class MultiChainDerivation {
     return EthereumAddress(
       publicKeyToAddress(uncompressed.sublist(1)),
     ).eip55With0x;
+  }
+
+  /// Batch twin of [ethereumAddressFromAccountXpub]: derives the external chain
+  /// node `m/44'/60'/0'/0` once and reuses it across every index in [indices].
+  static List<String> ethereumAddressesFromAccountXpub(
+    Uint8List publicKey,
+    Uint8List chainCode,
+    List<int> indices,
+  ) {
+    if (indices.isEmpty) return const [];
+    final externalChain = bip32.BIP32
+        .fromPublicKey(publicKey, chainCode)
+        .derive(0);
+    return [
+      for (final index in indices)
+        EthereumAddress(
+          publicKeyToAddress(
+            decompressPublicKey(
+              externalChain.derive(index).publicKey,
+            ).sublist(1),
+          ),
+        ).eip55With0x,
+    ];
   }
 
   /// EIP-55 checksum an Ethereum address (e.g. the lowercase hex a Ledger
@@ -407,16 +438,32 @@ class MultiChainDerivation {
     String mnemonic,
     int index,
     List<int> message,
-  ) async {
-    final seed = bip39.mnemonicToSeed(mnemonic.trim().toLowerCase());
-    final node = bip32.BIP32.fromSeed(seed).derivePath(ethereumHdPath(index));
+  ) {
+    final normalized = mnemonic.trim().toLowerCase();
+    final msgBytes = Uint8List.fromList(message);
+    return runInBackgroundIsolate(_signEthereumPersonalMessageTask, (
+      mnemonic: normalized,
+      index: index,
+      message: msgBytes,
+    ));
+  }
+
+  static String _signEthereumPersonalMessageTask(
+    ({String mnemonic, int index, Uint8List message}) task,
+  ) {
+    final seed = bip39.mnemonicToSeed(task.mnemonic);
+    final node = bip32.BIP32
+        .fromSeed(seed)
+        .derivePath(ethereumHdPath(task.index));
     final priv = node.privateKey;
     if (priv == null) {
-      throw StateError('Failed to derive Ethereum private key at index $index');
+      throw StateError(
+        'Failed to derive Ethereum private key at index ${task.index}',
+      );
     }
     final sig = EthPrivateKey(
       priv,
-    ).signPersonalMessageToUint8List(Uint8List.fromList(message));
+    ).signPersonalMessageToUint8List(task.message);
     return '0x${bytesToHex(sig)}';
   }
 
@@ -503,13 +550,28 @@ class MultiChainDerivation {
     Transaction transaction,
     int chainId,
   ) async {
-    final seed = bip39.mnemonicToSeed(mnemonic.trim().toLowerCase());
-    final node = bip32.BIP32.fromSeed(seed).derivePath(ethereumHdPath(index));
-    final priv = node.privateKey;
-    if (priv == null) {
-      throw StateError('Failed to derive Ethereum private key at index $index');
-    }
+    final normalized = mnemonic.trim().toLowerCase();
+    final priv = await runInBackgroundIsolate(_deriveEthereumPrivateKeyTask, (
+      mnemonic: normalized,
+      index: index,
+    ));
     return _signEthereumTx(EthPrivateKey(priv), transaction, chainId);
+  }
+
+  static Uint8List _deriveEthereumPrivateKeyTask(
+    ({String mnemonic, int index}) task,
+  ) {
+    final seed = bip39.mnemonicToSeed(task.mnemonic);
+    final node = bip32.BIP32
+        .fromSeed(seed)
+        .derivePath(ethereumHdPath(task.index));
+    final key = node.privateKey;
+    if (key == null) {
+      throw StateError(
+        'Failed to derive Ethereum private key at index ${task.index}',
+      );
+    }
+    return Uint8List.fromList(key);
   }
 
   /// Sign a fully-populated Ethereum [transaction] with an imported raw 32-byte
@@ -719,26 +781,8 @@ class MultiChainDerivation {
     int index,
     String formattedInput,
   ) async {
-    final seed = bip39.mnemonicToSeed(mnemonic.trim().toLowerCase());
-    final node = await ED25519_HD_KEY.derivePath(
-      "m/44'/1729'/$index'/0'",
-      seed,
-    );
-    final keypair = await Ed25519HDKeyPair.fromPrivateKeyBytes(
-      privateKey: node.key,
-    );
-
-    final packed = packTezosMicheline(formattedInput);
-    final digest = Blake2bDigest(digestSize: 32);
-    digest.update(packed, 0, packed.length);
-    final hash = Uint8List(32);
-    digest.doFinal(hash, 0);
-
-    final sig = await keypair.sign(hash);
-    return (
-      signature: encodeTezosEdsig(sig.bytes),
-      publicKey: encodeTezosEdpk(keypair.publicKey.bytes),
-    );
+    final tezosSeed = await _deriveTezosSeedInIsolate(mnemonic, index);
+    return signTezosMichelineWithSeed(tezosSeed, formattedInput);
   }
 
   /// Sign [formattedInput] as a Tezos MICHELINE off-chain message with a raw
@@ -772,6 +816,28 @@ class MultiChainDerivation {
   /// watermark or vice versa.
   static const int _tezosOperationWatermark = 0x03;
 
+  static Future<Uint8List> _deriveTezosSeedInIsolate(
+    String mnemonic,
+    int index,
+  ) {
+    final normalized = mnemonic.trim().toLowerCase();
+    return runInBackgroundIsolate(_deriveTezosSeedTask, (
+      mnemonic: normalized,
+      index: index,
+    ));
+  }
+
+  static Future<Uint8List> _deriveTezosSeedTask(
+    ({String mnemonic, int index}) task,
+  ) async {
+    final seed = bip39.mnemonicToSeed(task.mnemonic);
+    final node = await ED25519_HD_KEY.derivePath(
+      "m/44'/1729'/${task.index}'/0'",
+      seed,
+    );
+    return Uint8List.fromList(node.key);
+  }
+
   /// The `edpk…` Ed25519 public key for the Tezos account at [index] (HD path).
   ///
   /// Needed to build a `reveal` content for an account that has never revealed
@@ -781,15 +847,8 @@ class MultiChainDerivation {
     String mnemonic,
     int index,
   ) async {
-    final seed = bip39.mnemonicToSeed(mnemonic.trim().toLowerCase());
-    final node = await ED25519_HD_KEY.derivePath(
-      "m/44'/1729'/$index'/0'",
-      seed,
-    );
-    final keypair = await Ed25519HDKeyPair.fromPrivateKeyBytes(
-      privateKey: node.key,
-    );
-    return encodeTezosEdpk(keypair.publicKey.bytes);
+    final tezosSeed = await _deriveTezosSeedInIsolate(mnemonic, index);
+    return tezosPublicKeyFromSeed(tezosSeed);
   }
 
   /// The `edpk…` Ed25519 public key for an imported raw 32-byte Ed25519 seed
@@ -808,12 +867,9 @@ class MultiChainDerivation {
     Uint8List payload, {
     void Function()? ensureActive,
   }) async {
-    final node = await ED25519_HD_KEY.derivePath(
-      "m/44'/1729'/$index'/0'",
-      bip39.mnemonicToSeed(mnemonic.trim().toLowerCase()),
-    );
+    final tezosSeed = await _deriveTezosSeedInIsolate(mnemonic, index);
     return signTezosPayloadWithSeed(
-      Uint8List.fromList(node.key),
+      tezosSeed,
       payload,
       ensureActive: ensureActive,
     );
@@ -846,16 +902,12 @@ class MultiChainDerivation {
     String forgedHex, {
     void Function()? ensureActive,
   }) async {
-    final seed = bip39.mnemonicToSeed(mnemonic.trim().toLowerCase());
-    final node = await ED25519_HD_KEY.derivePath(
-      "m/44'/1729'/$index'/0'",
-      seed,
+    final tezosSeed = await _deriveTezosSeedInIsolate(mnemonic, index);
+    return signTezosOperationWithSeed(
+      tezosSeed,
+      forgedHex,
+      ensureActive: ensureActive,
     );
-    final keypair = await Ed25519HDKeyPair.fromPrivateKeyBytes(
-      privateKey: node.key,
-    );
-    ensureActive?.call();
-    return _signTezosForgedBytes(keypair, forgedHex);
   }
 
   /// Sign a forged Tezos operation with a raw 32-byte Ed25519 seed (imported

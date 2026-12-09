@@ -851,11 +851,6 @@ class _TransferArtworkSheetState extends State<_TransferArtworkSheet> {
                         color: colors.textSecondary,
                       ),
                     ),
-                    if (SolanaNameResolver.notice(_addressController.text)
-                        case final notice? when !_isEvm) ...[
-                      const SizedBox(height: MallowTheme.spacingSm),
-                      SendWarningNotice(message: notice),
-                    ],
                   ],
                   if (input.isEvm &&
                       input.maxQuantity != null &&

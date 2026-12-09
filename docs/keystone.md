@@ -15,7 +15,7 @@ mallow can hold Solana and Ethereum wallets whose keys live on a [Keystone](http
 ## Connecting a Keystone
 
 1. On the Keystone, open **Connect Software Wallet**. For Solana, choose **Solflare** or **Backpack**; for Ethereum, **MetaMask** or **Backpack**. The import screen says just that.
-2. In mallow, choose **Connect hardware wallet** (or **Use a hardware wallet** during setup), then **Keystone**, and scan the animated code.
+2. In mallow, choose **Connect hardware wallet** (during setup: **I already have a wallet**, **More options**, then **Connect hardware wallet**), then **Keystone**, and scan the animated code.
 3. To add the other chain, tap **Scan another code** in the picker and scan the other entry's code. Codes can come in either order.
 4. Pick the accounts to import.
 

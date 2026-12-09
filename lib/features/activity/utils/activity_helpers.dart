@@ -19,6 +19,7 @@ bool isOutgoing(api.ActivityType type) {
     // Unstaking is deliberately absent — deactivation moves nothing until the
     // stake is claimed, so the row must read neutral.
     case api.ActivityType.stake:
+    case api.ActivityType.burn:
       return true;
     default:
       return false;
@@ -89,6 +90,7 @@ Color? previewBorderColor(api.ActivityType type, MallowColors colors) {
     case api.ActivityType.send:
     case api.ActivityType.list:
     case api.ActivityType.stake:
+    case api.ActivityType.burn:
       return colors.negative;
     // Asset entered wallet
     case api.ActivityType.receive:
@@ -142,6 +144,10 @@ String activityVerb(api.ActivityType type) {
       return 'Unstaked';
     case api.ActivityType.stakeWithdraw:
       return 'Claimed stake';
+    case api.ActivityType.burn:
+      return 'Burned';
+    case api.ActivityType.edit:
+      return 'Edited';
     case api.ActivityType.unknown:
       return 'Unknown transaction';
   }
@@ -156,9 +162,10 @@ const _burnAddresses = <String>{
   '0x000000000000000000000000000000000000dead',
 };
 
-/// True when this activity is an outgoing transfer to a burn address — the
-/// asset was destroyed rather than sent to another wallet.
+/// True when this activity destroyed an asset: a burn, or an outgoing transfer
+/// to a burn address, which is a transfer only in form.
 bool isBurn(api.Activity activity) {
+  if (activity.type == api.ActivityType.burn) return true;
   if (activity.type != api.ActivityType.send) return false;
   final transfer = activity.transferData;
   if (transfer == null) return false;

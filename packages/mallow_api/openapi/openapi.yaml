@@ -19,6 +19,16 @@ components:
       type: apiKey
       in: header
       name: x-api-key
+    X402Payment:
+      type: apiKey
+      in: header
+      name: PAYMENT-SIGNATURE
+      description: An x402 payment (version 2, scheme `exact`, USDC on Solana). Call the operation with no credential to receive `402` with the price in the `PAYMENT-REQUIRED` header, sign the USDC transfer it describes, and repeat the request with the signed payment in this header. mallow pays the network fee, and the receipt comes back in `PAYMENT-RESPONSE`. A stock x402 client does all of this by itself. The price of each operation is in its `x-payment-info`.
+    CreditTokenAuth:
+      type: apiKey
+      in: header
+      name: x-credit-token
+      description: The token `POST /v3/credits` returns to a wallet that topped up without an API key. It spends that wallet's credit balance on paid operations, and expires after a day; the wallet gets a new one from `POST /v3/credits/token` by signing a challenge.
   schemas:
     AcceptOfferTxRequest:
       type: object
@@ -537,6 +547,7 @@ components:
         reportId:
           type: string
           maxLength: 50
+          pattern: ^[A-Za-z0-9_-]+$
         message:
           type: string
           minLength: 1
@@ -556,6 +567,7 @@ components:
         metadata:
           type: object
           additionalProperties: {}
+          description: Free-form context from the client, at most 4000 characters as JSON.
       required:
         - message
     BugReportResponse:
@@ -951,6 +963,80 @@ components:
       required:
         - rentPayer
         - claim
+    CollectibleFilter:
+      type: object
+      properties:
+        formats:
+          type: array
+          items:
+            type: string
+            maxLength: 128
+          maxItems: 50
+        graders:
+          type: array
+          items:
+            type: string
+            maxLength: 128
+          maxItems: 50
+        grades:
+          type: array
+          items:
+            type: string
+            maxLength: 128
+          maxItems: 50
+        sets:
+          type: array
+          items:
+            type: string
+            maxLength: 128
+          maxItems: 50
+        cardArtists:
+          type: array
+          items:
+            type: string
+            maxLength: 128
+          maxItems: 50
+        languages:
+          type: array
+          items:
+            type: string
+            maxLength: 128
+          maxItems: 50
+        yearRange:
+          $ref: "#/components/schemas/CollectibleYearRange"
+        insuredValue:
+          $ref: "#/components/schemas/CollectibleValueRange"
+        belowInsured:
+          type: boolean
+          description: Only items with a buy-now price below their insured value. Only Collector Crypt states one.
+      description: Filters for graded cards and other collectibles of Collector Crypt, Phygitals and Beezie. An item must match every field given, by any of its values. Other artworks never match.
+    CollectibleValueRange:
+      type: object
+      properties:
+        min:
+          type:
+            - number
+            - "null"
+        max:
+          type:
+            - number
+            - "null"
+      description: US dollars.
+    CollectibleYearRange:
+      type: object
+      properties:
+        min:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+          maximum: 9999
+        max:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+          maximum: 9999
     CollectionDetail:
       type: object
       properties:
@@ -1088,6 +1174,136 @@ components:
           description: Mint address of the collection NFT.
       required:
         - mintAccount
+    CollectorCryptBuyQuote:
+      type: object
+      properties:
+        orderId:
+          type: string
+          description: The listing's account on Collector Crypt's marketplace program (base58).
+        mintAccount:
+          type: string
+        seller:
+          type: string
+        currencyMint:
+          type: string
+          description: "Always USDC: the only currency the program takes."
+        currencySymbol:
+          type: string
+        currencyDecimals:
+          type: integer
+          format: uint8
+        price:
+          type: string
+          pattern: ^\d+$
+          description: What the buyer pays, in `currencyMint` base units. The purchase pays exactly this or fails.
+        marketplaceFee:
+          type: string
+          pattern: ^\d+$
+          description: "Collector Crypt's fee, taken out of `price`: the seller receives the rest. The buyer pays nothing on top."
+        mallowFeeLamports:
+          type: string
+          pattern: ^\d+$
+          description: "mallow's fee for a purchase on another marketplace, in lamports: the same flat fee a Magic Eden purchase pays."
+        networkFeeLamports:
+          type: string
+          pattern: ^\d+$
+        rentLamports:
+          type: string
+          pattern: ^\d+$
+          description: "Rent of the accounts the purchase may create: the buyer's token account for a programmable NFT, and the seller's USDC account when they have none."
+        totalSolDebitLamports:
+          type: string
+          pattern: ^\d+$
+          description: "The most SOL the purchase takes from the buyer: `mallowFeeLamports`, `networkFeeLamports` and `rentLamports`."
+        buyerPaymentBalance:
+          type: string
+          pattern: ^\d+$
+          description: The buyer's balance in `currencyMint` when quoted (0 without a token account).
+        buyerSolBalanceLamports:
+          type: string
+          pattern: ^\d+$
+          description: The buyer's SOL balance when quoted.
+      required:
+        - orderId
+        - mintAccount
+        - seller
+        - currencyMint
+        - currencySymbol
+        - currencyDecimals
+        - price
+        - marketplaceFee
+        - mallowFeeLamports
+        - networkFeeLamports
+        - rentLamports
+        - totalSolDebitLamports
+        - buyerPaymentBalance
+        - buyerSolBalanceLamports
+      description: The buyer can pay when `buyerPaymentBalance` covers `price` and `buyerSolBalanceLamports` covers `totalSolDebitLamports`. Balances are a snapshot; the transaction build simulates against the live balances again.
+    CollectorCryptBuyQuoteResponse:
+      type: object
+      properties:
+        available:
+          type: boolean
+        reason:
+          type: string
+        quote:
+          $ref: "#/components/schemas/CollectorCryptBuyQuote"
+      required:
+        - available
+    CollectorCryptBuyTxRequest:
+      type: object
+      properties:
+        buyer:
+          type: string
+          description: Wallet that buys, pays in USDC and signs (base58).
+        orderId:
+          type: string
+          description: "`orderId` of the quote."
+        price:
+          type: string
+          pattern: ^\d+$
+          description: "`price` of the quote. The build answers `409` when the listing's price is no longer this."
+        maxSolDebitLamports:
+          type: string
+          pattern: ^\d+$
+          description: The most SOL the purchase may take from the buyer; the quote's `totalSolDebitLamports`.
+      required:
+        - buyer
+        - orderId
+        - price
+        - maxSolDebitLamports
+      additionalProperties: false
+    CollectorCryptBuyTxResponse:
+      type: object
+      properties:
+        tx:
+          type: string
+        quote:
+          $ref: "#/components/schemas/CollectorCryptBuyQuote"
+        lastValidBlockHeight:
+          type: integer
+          format: uint64
+      required:
+        - tx
+        - quote
+        - lastValidBlockHeight
+    CollectorCryptDelistTxRequest:
+      type: object
+      properties:
+        seller:
+          type: string
+          description: The listing's seller (base58). It signs and pays the network fee.
+        asset:
+          type: string
+          description: "The listed card (base58): a programmable NFT's mint or a Core asset."
+        blockhash:
+          type: string
+          description: Recent blockhash to build the transaction with (base58). Omit it to let mallow supply one; identical requests a few seconds apart then return the same transaction.
+      required:
+        - seller
+        - asset
+      additionalProperties: false
+      description: Cancel the caller's own listing on Collector Crypt's marketplace.
     CreateAuctionTxRequest:
       type: object
       properties:
@@ -1342,6 +1558,21 @@ components:
         - nft
         - collection
       description: "Which staged upload is being finalized: a new asset or a new collection."
+    CurationCurator:
+      type: object
+      properties:
+        address:
+          type: string
+          description: The wallet that owns the curation.
+        username:
+          type: string
+        displayName:
+          type: string
+        imageUrl:
+          type: string
+      required:
+        - address
+      description: Who made a curation. Profile fields are omitted when the wallet has no mallow user.
     CurationDetail:
       type: object
       properties:
@@ -1371,6 +1602,68 @@ components:
         - isPublic
         - owner
         - artworks
+    CurationLikeState:
+      type: object
+      properties:
+        likes:
+          type: integer
+          description: Accounts that like the curation.
+          format: uint32
+        isLiked:
+          type: boolean
+          description: Whether the caller's account likes it. Always `false` without a signed login.
+      required:
+        - likes
+        - isLiked
+    CurationListItem:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        shareSlug:
+          type: string
+          description: Eight letters. The curation's page is `mallow.art/c/<shareSlug>`.
+        artworkCount:
+          type: integer
+          format: uint32
+        likes:
+          type: integer
+          description: Accounts that like the curation.
+          format: uint32
+        curator:
+          $ref: "#/components/schemas/CurationCurator"
+        previewArtworks:
+          type: array
+          items:
+            $ref: "#/components/schemas/CurationPreviewArtwork"
+          description: The first artworks with an image, in the curator's order. One to four.
+      required:
+        - id
+        - name
+        - shareSlug
+        - artworkCount
+        - likes
+        - curator
+        - previewArtworks
+    CurationListPage:
+      type: object
+      properties:
+        curations:
+          type: array
+          items:
+            $ref: "#/components/schemas/CurationListItem"
+        total:
+          type: integer
+          format: uint32
+        nextPage:
+          type: integer
+          description: Omitted on the last page.
+          format: uint32
+      required:
+        - curations
+        - total
     CurationOwner:
       type: object
       properties:
@@ -1393,6 +1686,19 @@ components:
         - username
         - displayName
         - imageUrl
+    CurationPreviewArtwork:
+      type: object
+      properties:
+        mintAccount:
+          type: string
+        imageUrl:
+          type: string
+        nsfw:
+          type: boolean
+      required:
+        - mintAccount
+        - imageUrl
+        - nsfw
     CurationSummary:
       type: object
       properties:
@@ -1482,6 +1788,9 @@ components:
             type: string
             minLength: 1
           maxItems: 200
+        transfers:
+          type: boolean
+          description: "The device's Transfers switch: whether this push token gets a push when one of its wallets receives a transfer. Stored for the token, on by default. Omit it to leave the stored setting as it is."
       required:
         - token
         - platform
@@ -2069,6 +2378,11 @@ components:
             type: string
             maxLength: 64
           maxItems: 20
+        collectible:
+          anyOf:
+            - $ref: "#/components/schemas/CollectibleFilter"
+            - type: "null"
+            - type: "null"
         search:
           type:
             - string
@@ -2726,7 +3040,7 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/HomeItemRender"
-          description: Trending artworks priced in smores — mallow's loyalty points, issued as an SPL token and earned by staking. Named for the currency, not for a content type; the items are ordinary feed entries. Always present, empty when nothing is listed in smores.
+          description: Trending artworks priced in SMORES — mallow's loyalty points, issued as an SPL token and earned by using mallow. Named for the currency, not for a content type; the items are ordinary feed entries. Always present, empty when nothing is listed in SMORES.
       required:
         - featured
         - creators
@@ -2737,6 +3051,8 @@ components:
         hash:
           type: string
           minLength: 1
+          pattern: ^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{50,127})$
+          description: The pinned content's CID, with no gateway, scheme or path.
       required:
         - hash
     IpfsPinResponse:
@@ -3045,6 +3361,9 @@ components:
           description: Chains the user has disabled.
           example:
             - tezos
+        apiDistribution:
+          type: boolean
+          description: "Whether the profile is included in the paid mallow API. On by default: absent means the user has never turned it off."
         pendingWalletApprovals:
           type: array
           items: {}
@@ -3723,6 +4042,12 @@ components:
         - data
         - createdAt
       description: One entry in the notification feed.
+    NotificationsAcknowledgeRequest:
+      type: object
+      properties:
+        includeTransfers:
+          type: boolean
+          description: "`true`: also acknowledge unread received transfers (type 53). Default `false`, which leaves them out: send it only from a client that lists received transfers."
     NotificationsSuccessOk:
       type: object
       properties:
@@ -4660,6 +4985,62 @@ components:
         - id
         - name
         - artworkCount
+    PortfolioImportNotIndexed:
+      type: object
+      properties:
+        address:
+          type: string
+          description: The accepted address, normalized.
+        reason:
+          $ref: "#/components/schemas/PortfolioImportNotIndexedReason"
+      required:
+        - address
+        - reason
+    PortfolioImportNotIndexedReason:
+      type: string
+      enum:
+        - ethereum-not-indexable
+      description: "`ethereum-not-indexable`: an Ethereum address mallow indexes only once it, or a wallet linked to it, has signed in within 90 days, or it is a verified creator, or a request with a signed login sends it (up to 10 different wallets per login in 90 days)."
+    PortfolioImportRequest:
+      type: object
+      properties:
+        addresses:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          minItems: 1
+          maxItems: 20
+          description: Solana, Ethereum or Tezos addresses held on one device that can sign (no view-only wallets), most recently used first. At most 20. Ethereum addresses in any letter case.
+      required:
+        - addresses
+    PortfolioImportResult:
+      type: object
+      properties:
+        addresses:
+          type: array
+          items:
+            type: string
+          description: The accepted addresses, normalized (Ethereum lowercase) and deduplicated, in request order.
+        ignored:
+          type: array
+          items:
+            type: string
+          description: "The entries that were not imported, as sent: not an address on a supported chain, or one of mallow's own wallets."
+        queued:
+          type: array
+          items:
+            type: string
+          description: The accepted addresses this request queued at least one import for, in request order. Empty while every address's 6-hour cooldown is held, so a client can skip refreshing the portfolio when nothing was queued.
+        notIndexed:
+          type: array
+          items:
+            $ref: "#/components/schemas/PortfolioImportNotIndexed"
+          description: The accepted addresses whose artworks mallow does not import, with the reason. Nothing was queued for them and no cooldown was spent, so a later request after a sign-in imports them. Always present in answers from this version on.
+      required:
+        - addresses
+        - ignored
+        - queued
     PortfolioReceivedChain:
       type: string
       enum:
@@ -4713,6 +5094,11 @@ components:
             type: string
             maxLength: 64
           maxItems: 20
+        collectible:
+          anyOf:
+            - $ref: "#/components/schemas/CollectibleFilter"
+            - type: "null"
+            - type: "null"
         search:
           type:
             - string
@@ -4834,6 +5220,11 @@ components:
             type: string
             maxLength: 64
           maxItems: 20
+        collectible:
+          anyOf:
+            - $ref: "#/components/schemas/CollectibleFilter"
+            - type: "null"
+            - type: "null"
         search:
           type:
             - string
@@ -4954,6 +5345,7 @@ components:
               minimum: 0
             sort:
               type: string
+              description: An explore or talk sort. The pinned tab also takes `pin-order`, the order its owner arranged.
             profileUserAddresses:
               type: array
               items:
@@ -4990,6 +5382,7 @@ components:
               minimum: 0
             sort:
               type: string
+              description: An explore or talk sort. The pinned tab also takes `pin-order`, the order its owner arranged.
             profileUserAddresses:
               type: array
               items:
@@ -5022,6 +5415,7 @@ components:
               minimum: 0
             sort:
               type: string
+              description: An explore or talk sort. The pinned tab also takes `pin-order`, the order its owner arranged.
             profileUserAddresses:
               type: array
               items:
@@ -5704,6 +6098,158 @@ components:
         - supply
         - maxSupply
       description: Print-run counts for an edition.
+    TensorBuyQuote:
+      type: object
+      properties:
+        orderId:
+          type: string
+          description: The Tensor `list_state` PDA (base58).
+        mintAccount:
+          type: string
+        seller:
+          type: string
+        currencyMint:
+          type: string
+          description: SPL payment mint (USDC).
+        currencySymbol:
+          type: string
+        currencyDecimals:
+          type: integer
+          format: uint8
+        sellerPrice:
+          type: string
+          pattern: ^\d+$
+          description: The seller's listing price in `currencyMint` base units (`list_state.amount`).
+        creatorRoyalty:
+          type: string
+          pattern: ^\d+$
+          description: Creator royalty paid on top of `sellerPrice` in `currencyMint` base units.
+        tensorFee:
+          type: string
+          pattern: ^\d+$
+          description: Tensor's 2% taker fee paid on top of `sellerPrice` in `currencyMint` base units.
+        totalPaymentAmount:
+          type: string
+          pattern: ^\d+$
+          description: "Exact `currencyMint` debit from the buyer: `sellerPrice + creatorRoyalty + tensorFee`."
+        mallowFeeLamports:
+          type: string
+          pattern: ^\d+$
+          description: mallow's flat SOL fee, paid as the last instruction.
+        networkFeeLamports:
+          type: string
+          pattern: ^\d+$
+          description: Estimated base and priority network fees in lamports.
+        rentLamports:
+          type: string
+          pattern: ^\d+$
+          description: SOL rent for any uninitialized token accounts the purchase creates.
+        totalSolDebitLamports:
+          type: string
+          pattern: ^\d+$
+          description: Maximum SOL the purchase can take from the buyer (mallow fee, network fee and rent).
+        buyerPaymentBalance:
+          type: string
+          pattern: ^\d+$
+          description: The buyer's balance in `currencyMint` when quoted (0 without a token account).
+        buyerSolBalanceLamports:
+          type: string
+          pattern: ^\d+$
+          description: The buyer's SOL balance when quoted.
+      required:
+        - orderId
+        - mintAccount
+        - seller
+        - currencyMint
+        - currencySymbol
+        - currencyDecimals
+        - sellerPrice
+        - creatorRoyalty
+        - tensorFee
+        - totalPaymentAmount
+        - mallowFeeLamports
+        - networkFeeLamports
+        - rentLamports
+        - totalSolDebitLamports
+        - buyerPaymentBalance
+        - buyerSolBalanceLamports
+      description: The buyer can pay when `buyerPaymentBalance` covers `totalPaymentAmount` and `buyerSolBalanceLamports` covers `totalSolDebitLamports`. Balances are a snapshot; the transaction build simulates against the live balances again.
+    TensorBuyQuoteResponse:
+      type: object
+      properties:
+        available:
+          type: boolean
+        reason:
+          type: string
+        quote:
+          $ref: "#/components/schemas/TensorBuyQuote"
+      required:
+        - available
+    TensorBuyTxRequest:
+      type: object
+      properties:
+        buyer:
+          type: string
+          description: Wallet that buys, pays in USDC and signs (base58).
+        orderId:
+          type: string
+          description: "`orderId` of the quote."
+        sellerPrice:
+          type: string
+          pattern: ^\d+$
+          description: "`sellerPrice` of the quote. The build answers `409` when the listing's price changed."
+        totalPaymentAmount:
+          type: string
+          pattern: ^\d+$
+          description: "`totalPaymentAmount` of the quote. The build answers `409` if fees or royalties changed."
+        maxSolDebitLamports:
+          type: string
+          pattern: ^\d+$
+          description: The most SOL the purchase may take from the buyer; the quote's `totalSolDebitLamports`.
+      required:
+        - buyer
+        - orderId
+        - sellerPrice
+        - totalPaymentAmount
+        - maxSolDebitLamports
+      additionalProperties: false
+    TensorBuyTxResponse:
+      type: object
+      properties:
+        tx:
+          type: string
+        quote:
+          $ref: "#/components/schemas/TensorBuyQuote"
+        lastValidBlockHeight:
+          type: integer
+          format: uint64
+      required:
+        - tx
+        - quote
+        - lastValidBlockHeight
+    TensorDelistTxRequest:
+      type: object
+      properties:
+        seller:
+          type: string
+          description: The Tensor listing's owner wallet (base58). It signs, pays, and receives the asset back.
+        asset:
+          type: string
+          description: "The listed asset as mallow addresses it (base58): a Token Metadata or Token-2022 mint, a Core asset, or a compressed NFT's asset id."
+        targetPriorityFeeLamports:
+          type: integer
+          description: "Priority fee per transaction, in lamports. By default it is a cap: mallow pays what the network currently needs, up to this amount (50,000 when omitted). Set `exactPriorityFee` to pay exactly this amount instead. The fee is never less than 15,000 lamports."
+          format: uint64
+        exactPriorityFee:
+          type: boolean
+          description: Pay `targetPriorityFeeLamports` exactly instead of treating it as a cap. Defaults to `false`.
+        blockhash:
+          type: string
+          description: Recent blockhash to build the transaction with (base58). Omit it to let mallow supply one; identical requests a few seconds apart then return the same transaction.
+      required:
+        - seller
+        - asset
+      description: Cancel the caller's own Tensor listing and return the escrowed asset.
     TokenPricesResponse:
       type: object
       properties:
@@ -5952,8 +6498,10 @@ components:
           type: array
           items:
             type: string
-      required:
-        - disabledChains
+          description: Chains hidden from this user's feeds. Replaces the stored list when sent. Omit to leave it unchanged.
+        apiDistribution:
+          type: boolean
+          description: Whether the profile is included in the paid mallow API (`GET /v3/profiles/{address}`, `POST /v3/profiles/batch`), where the user earns half of each call that returns it. `false` removes it and stops the earnings; elsewhere in the API the user is then named by wallet address only. Omit to leave it unchanged.
     UserBulkRequest:
       type: object
       properties:
@@ -6001,12 +6549,19 @@ components:
           type: object
           properties:
             addresses:
-              type: array
+              type:
+                - array
+                - "null"
               items:
                 type: string
+                maxLength: 128
+              maxItems: 50
               description: Look up by wallet address. The first entry is used.
             username:
-              type: string
+              type:
+                - string
+                - "null"
+              maxLength: 128
               description: Look up by mallow username, when no address is known.
           description: Supply one of the two — an address, or a username.
           oneOf:
@@ -6821,6 +7376,210 @@ paths:
       description: Login required.
       security:
         - ApiKeyAuth: []
+  /v2/curations:
+    get:
+      tags:
+        - Curations
+      summary: Public curations
+      description: Every public curation people made in the mallow wallet app. Leaves out a curation with no artwork to show, and the copies of exhibitions that seeded the feature.
+      operationId: getV2Curations
+      parameters:
+        - schema:
+            type:
+              - integer
+              - "null"
+            minimum: 0
+            default: 0
+          required: false
+          name: page
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 30
+          required: false
+          name: pageSize
+          in: query
+        - schema:
+            type: string
+            enum:
+              - most-recent
+              - most-liked
+            default: most-recent
+            description: "`most-recent`: newest first. `most-liked`: by the curation's own likes, then newest first."
+          required: false
+          description: "`most-recent`: newest first. `most-liked`: by the curation's own likes, then newest first."
+          name: sort
+          in: query
+      responses:
+        "200":
+          description: One page of curations.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/CurationListPage"
+                required:
+                  - result
+        "400":
+          description: Invalid query parameters.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Failed to read the curations.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      security:
+        - ApiKeyAuth: []
+  /v2/curations/{id}/like:
+    get:
+      tags:
+        - Curations
+      summary: Curation likes
+      description: How many accounts like a curation and, on a signed login, whether the caller's does. A private curation answers only its owner.
+      operationId: getV2CurationsByIdLike
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: id
+          in: path
+      responses:
+        "200":
+          description: The curation's likes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/CurationLikeState"
+                required:
+                  - result
+        "404":
+          description: Curation not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Failed to read the likes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      security:
+        - ApiKeyAuth: []
+    post:
+      tags:
+        - Curations
+      summary: Like a curation
+      description: Login required. One like per account, whichever of its linked wallets is logged in. Idempotent. Requires a signed login.
+      operationId: postV2CurationsByIdLike
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: id
+          in: path
+      responses:
+        "200":
+          description: Liked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/CurationLikeState"
+                required:
+                  - result
+        "401":
+          description: Signed login required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Curation not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Too many likes in a minute.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Failed to store the like.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      security:
+        - ApiKeyAuth: []
+    delete:
+      tags:
+        - Curations
+      summary: Unlike a curation
+      description: Login required. Takes the account's like back. Idempotent. Requires a signed login.
+      operationId: deleteV2CurationsByIdLike
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: id
+          in: path
+      responses:
+        "200":
+          description: Not liked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/CurationLikeState"
+                required:
+                  - result
+        "401":
+          description: Signed login required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Curation not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Too many likes in a minute.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Failed to remove the like.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      security:
+        - ApiKeyAuth: []
   /v1/edit/finalize:
     post:
       tags:
@@ -7366,8 +8125,16 @@ paths:
       tags:
         - Notifications
       summary: Recent notifications for the signed-in user
-      description: Login required. Returns up to 100 most-recent notifications, newest first. Each entry's `data` is keyed by its `type`, and the type set is not closed — skip an entry whose type you do not implement.
+      description: Login required. Returns up to 100 most-recent notifications, newest first. Each entry's `data` is keyed by its `type`, and the type set is not closed — skip an entry whose type you do not implement. Received transfers (type 53) are left out unless the request sends `includeTransfers=true`.
       operationId: getV1Notifications
+      parameters:
+        - schema:
+            type: boolean
+            description: "`true`: also list received transfers (type 53). Default `false`, which leaves them out: send it only from a client that lists received transfers."
+          required: false
+          description: "`true`: also list received transfers (type 53). Default `false`, which leaves them out: send it only from a client that lists received transfers."
+          name: includeTransfers
+          in: query
       responses:
         "200":
           description: Notification list.
@@ -7382,6 +8149,12 @@ paths:
                       $ref: "#/components/schemas/NotificationRender"
                 required:
                   - result
+        "400":
+          description: "`includeTransfers must be true or false`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Not signed in.
           content:
@@ -7395,7 +8168,7 @@ paths:
       tags:
         - Notifications
       summary: Unread notification count for the signed-in user
-      description: The count is real only on a signed login (a valid `wallet-sig-<login address>` cookie). With no login it is zero. A login without that proof also gets zero unless the request sends `requireProof=true`, which turns that case into a 401 ("Signature required" or "Signature expired").
+      description: The count is real only on a signed login (a valid `wallet-sig-<login address>` cookie). With no login it is zero. A login without that proof also gets zero unless the request sends `requireProof=true`, which turns that case into a 401 ("Signature required" or "Signature expired"). Received transfers (type 53) are not counted unless the request sends `includeTransfers=true`.
       operationId: getV1NotificationsUnreadCount
       parameters:
         - schema:
@@ -7404,6 +8177,13 @@ paths:
           required: false
           description: "`true`: answer a login without a valid wallet proof with 401 `Signature required` / `Signature expired` instead of a zero count. Default `false`."
           name: requireProof
+          in: query
+        - schema:
+            type: boolean
+            description: "`true`: also count unread received transfers (type 53). Default `false`, which leaves them out: send it only from a client that lists received transfers."
+          required: false
+          description: "`true`: also count unread received transfers (type 53). Default `false`, which leaves them out: send it only from a client that lists received transfers."
+          name: includeTransfers
           in: query
       responses:
         "200":
@@ -7426,7 +8206,7 @@ paths:
                 required:
                   - result
         "400":
-          description: "`requireProof must be true or false`."
+          description: "`requireProof must be true or false`, or `includeTransfers must be true or false`."
           content:
             application/json:
               schema:
@@ -7444,7 +8224,14 @@ paths:
       tags:
         - Notifications
       summary: Mark all unread notifications as acknowledged
+      description: "Login required. Acknowledges every unread notification the caller's feed lists. Received transfers (type 53) stay unread unless the body sends `includeTransfers: true`, so a client that does not list them cannot clear them for one that does. The body is optional."
       operationId: postV1NotificationsAcknowledge
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationsAcknowledgeRequest"
       responses:
         "200":
           description: Acknowledged.
@@ -7457,13 +8244,18 @@ paths:
                     $ref: "#/components/schemas/NotificationsSuccessOk"
                 required:
                   - result
+        "400":
+          description: "`includeTransfers must be true or false`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Not signed in.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-      description: Login required.
       security:
         - ApiKeyAuth: []
   /v1/deviceToken/sync:
@@ -7471,7 +8263,7 @@ paths:
       tags:
         - Notifications
       summary: Replace the wallet addresses attached to a push token
-      description: "Device-scoped: replaces every address stored for this token with the set supplied. Send the device's full wallet list; an empty array removes the token entirely. A token's pushes carry a notification's content only when this or an earlier request held the wallet proof cookie for an address the notification goes to; otherwise they say only that there is a notification. `unproven` lists the addresses that no request has proven yet."
+      description: "Device-scoped: replaces every address stored for this token with the set supplied. Send the device's full wallet list; an empty array removes the token entirely. A token's pushes carry a notification's content only when this or an earlier request held the wallet proof cookie for an address the notification goes to; otherwise they say only that there is a notification. `unproven` lists the addresses that no request has proven yet. `transfers` sets whether the token gets a push for a received transfer; a request without it leaves that setting as stored."
       operationId: postV1DeviceTokenSync
       requestBody:
         required: true
@@ -7971,7 +8763,10 @@ paths:
       tags:
         - Staking
       summary: Aggregated staking data
-      description: Returns global staking state plus, when a signed-in session is present, that account's own data — `spPerDay` (the smores points the account earns per day from its staked SOL), its native and liquid stake, and its leaderboard entry.
+      description: |-
+        Returns global staking state plus, when a signed-in session is present, that account's own data — `spPerDay` (the staking points the account earns per day from its staked SOL), its native and liquid stake, and its leaderboard entry.
+
+        Staking points end with Season 6 on 2027-01-01 (UTC). A season whose `rewardPool` is 0 is not a reward season. With no reward season `spPerDay` and every `points` value are 0, the leaderboard is the largest stakers by SOL staked, and the account's own entry is included only when it has something staked.
       operationId: getV1Staking
       responses:
         "200":
@@ -7994,8 +8789,8 @@ paths:
     post:
       tags:
         - Staking
-      summary: Build a transaction to claim earned smores
-      description: "Login required. Claims the caller's earned smores — mallow's loyalty points, issued as a compressed SPL token. `amount` is in whole points and may not exceed the unclaimed balance. One transaction spends at most four compressed accounts, so a wider balance is claimed in parts: the response's `amount` is what this transaction claims."
+      summary: Build a transaction to claim earned SMORES
+      description: "Login required. Claims the caller's earned SMORES — mallow's loyalty points, issued as a compressed SPL token. `amount` is in whole points and may not exceed the unclaimed balance. One transaction spends at most four compressed accounts, so a wider balance is claimed in parts: the response's `amount` is what this transaction claims."
       operationId: postV1StakingGetClaimTx
       requestBody:
         required: true
@@ -8317,7 +9112,8 @@ paths:
     post:
       tags:
         - Users
-      summary: Update the signed-in user's settings (disabled chains)
+      summary: Update settings
+      description: Login required. Updates the signed-in user's disabled chains and whether their profile is in the paid API. Each field is written only when it is sent; a body with neither is a 400.
       operationId: postV1UserUpdateSettings
       requestBody:
         required: true
@@ -8346,7 +9142,7 @@ paths:
                 required:
                   - result
         "400":
-          description: Invalid disabledChains.
+          description: Invalid disabledChains or apiDistribution, or neither sent.
           content:
             application/json:
               schema:
@@ -8357,7 +9153,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-      description: Login required.
       security:
         - ApiKeyAuth: []
   /v0/currentUser:
@@ -9065,213 +9860,6 @@ paths:
           description: Invalid request body, or neither `listingAddress` nor `raffleAccount` was given.
       security:
         - ApiKeyAuth: []
-  /v2/accounts/auction/auction-config/{address}:
-    get:
-      operationId: auctionConfigAccount
-      tags:
-        - Accounts
-      summary: Auction config account
-      security:
-        - ApiKeyAuth: []
-      description: Reads the account from Solana and returns it decoded, as `{ viewSlot, account }`. `account` is `null` when the account doesn't exist.
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-            description: AuctionConfig account address (base58). A PDA of the MallowAuction program, derived from seeds `[mint, "auction_config"]` — so it is computable from the artwork mint alone.
-          required: true
-          description: AuctionConfig account address (base58). A PDA of the MallowAuction program, derived from seeds `[mint, "auction_config"]` — so it is computable from the artwork mint alone.
-          name: address
-          in: path
-      responses:
-        "200":
-          description: "The decoded account, or `account: null` when it doesn't exist."
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    type: object
-                    properties:
-                      viewSlot:
-                        type: integer
-                        description: Slot the account was read at.
-                      account:
-                        $ref: "#/components/schemas/AuctionConfigAccount"
-                    required:
-                      - viewSlot
-                      - account
-                required:
-                  - result
-        "400":
-          description: Invalid address, or unknown program/account-type.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: "Authentication failed: no valid credential was supplied."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "404":
-          description: The address decodes to a different program/account-type than the path (absence of the account itself is a 200 with a null account).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "429":
-          description: API-key rate limit exceeded.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "500":
-          description: RPC error.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-  /v2/accounts/market/listing/{address}:
-    get:
-      operationId: listingAccount
-      tags:
-        - Accounts
-      summary: Listing account
-      security:
-        - ApiKeyAuth: []
-      description: Reads the account from Solana and returns it decoded, as `{ viewSlot, account }`. `account` is `null` when the account doesn't exist.
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-            description: Listing account address (base58). A PDA of the MallowMarket program, derived from seeds `["listing", mint]` — so it is computable from the artwork mint alone.
-          required: true
-          description: Listing account address (base58). A PDA of the MallowMarket program, derived from seeds `["listing", mint]` — so it is computable from the artwork mint alone.
-          name: address
-          in: path
-      responses:
-        "200":
-          description: "The decoded account, or `account: null` when it doesn't exist."
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    type: object
-                    properties:
-                      viewSlot:
-                        type: integer
-                        description: Slot the account was read at.
-                      account:
-                        $ref: "#/components/schemas/ListingAccount"
-                    required:
-                      - viewSlot
-                      - account
-                required:
-                  - result
-        "400":
-          description: Invalid address, or unknown program/account-type.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: "Authentication failed: no valid credential was supplied."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "404":
-          description: The address decodes to a different program/account-type than the path (absence of the account itself is a 200 with a null account).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "429":
-          description: API-key rate limit exceeded.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "500":
-          description: RPC error.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-  /v2/accounts/market/offer/{address}:
-    get:
-      operationId: offerAccount
-      tags:
-        - Accounts
-      summary: Offer account
-      security:
-        - ApiKeyAuth: []
-      description: Reads the account from Solana and returns it decoded, as `{ viewSlot, account }`. `account` is `null` when the account doesn't exist.
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-            description: Offer account address (base58). A PDA of the MallowMarket program, derived from seeds `["offer", buyer, asset]`.
-          required: true
-          description: Offer account address (base58). A PDA of the MallowMarket program, derived from seeds `["offer", buyer, asset]`.
-          name: address
-          in: path
-      responses:
-        "200":
-          description: "The decoded account, or `account: null` when it doesn't exist."
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    type: object
-                    properties:
-                      viewSlot:
-                        type: integer
-                        description: Slot the account was read at.
-                      account:
-                        $ref: "#/components/schemas/OfferAccount"
-                    required:
-                      - viewSlot
-                      - account
-                required:
-                  - result
-        "400":
-          description: Invalid address, or unknown program/account-type.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: "Authentication failed: no valid credential was supplied."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "404":
-          description: The address decodes to a different program/account-type than the path (absence of the account itself is a 200 with a null account).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "429":
-          description: API-key rate limit exceeded.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "500":
-          description: RPC error.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
   /v2/config/mobile:
     get:
       tags:
@@ -9435,328 +10023,6 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
       security:
         - ApiKeyAuth: []
-  /v2/auctions/{mint}:
-    get:
-      operationId: auctionState
-      tags:
-        - Marketplace
-      summary: Auction state
-      security:
-        - ApiKeyAuth: []
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-            description: Mint address of the artwork (base58).
-          required: true
-          description: Mint address of the artwork (base58).
-          name: mint
-          in: path
-      responses:
-        "200":
-          description: "The auction's state, or `auction: null` if there is no auction for this mint (never created, or already settled or cancelled)."
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    type: object
-                    properties:
-                      viewSlot:
-                        type: integer
-                        description: Slot the data was read at. When the response combines several reads, the oldest of their slots.
-                      auction:
-                        $ref: "#/components/schemas/GetAuctionStateResponse"
-                    required:
-                      - viewSlot
-                      - auction
-                required:
-                  - result
-        "400":
-          description: Validation error.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: "Authentication failed: no valid credential was supplied."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "429":
-          description: API-key rate limit exceeded.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-  /v2/editions/{mint}:
-    get:
-      operationId: editionState
-      tags:
-        - Marketplace
-      summary: Edition state
-      security:
-        - ApiKeyAuth: []
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-            description: Mint address of the artwork (base58).
-          required: true
-          description: Mint address of the artwork (base58).
-          name: mint
-          in: path
-      responses:
-        "200":
-          description: Decoded account state.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    $ref: "#/components/schemas/GetEditionStateResponse"
-                required:
-                  - result
-        "400":
-          description: Validation error.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: "Authentication failed: no valid credential was supplied."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "429":
-          description: API-key rate limit exceeded.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-  /v2/editions/{mint}/buyers/{buyer}:
-    get:
-      operationId: editionBuyerStats
-      tags:
-        - Marketplace
-      summary: Edition buyer stats
-      security:
-        - ApiKeyAuth: []
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-            description: Mint address of the artwork (base58).
-          required: true
-          description: Mint address of the artwork (base58).
-          name: mint
-          in: path
-        - schema:
-            type: string
-            minLength: 1
-            description: Wallet address to report stats for (base58).
-          required: true
-          description: Wallet address to report stats for (base58).
-          name: buyer
-          in: path
-      responses:
-        "200":
-          description: The wallet's purchase stats for this edition.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    $ref: "#/components/schemas/GetEditionPurchaseStatsV2Response"
-                required:
-                  - result
-        "400":
-          description: Validation error.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: "Authentication failed: no valid credential was supplied."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "404":
-          description: Listing not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "429":
-          description: API-key rate limit exceeded.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-  /v2/raffles/{raffle_key}:
-    get:
-      operationId: raffleState
-      tags:
-        - Marketplace
-      summary: Raffle state
-      security:
-        - ApiKeyAuth: []
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-            description: Address of the raffle account (base58).
-          required: true
-          description: Address of the raffle account (base58).
-          name: raffle_key
-          in: path
-      responses:
-        "200":
-          description: "The raffle's state, or `raffle: null` if it no longer exists (cancelled or fully settled)."
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    type: object
-                    properties:
-                      viewSlot:
-                        type: integer
-                        description: Slot the data was read at. When the response combines several reads, the oldest of their slots.
-                      raffle:
-                        $ref: "#/components/schemas/GetRaffleStateResponse"
-                    required:
-                      - viewSlot
-                      - raffle
-                required:
-                  - result
-        "400":
-          description: Validation error.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: "Authentication failed: no valid credential was supplied."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "429":
-          description: API-key rate limit exceeded.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-  /v2/auctions/bid-refunds/{bidder}:
-    get:
-      operationId: getBidRefunds
-      tags:
-        - Marketplace
-      summary: Available bid refunds
-      description: |-
-        Lists auction refunds held for a bidder because their wallet couldn't receive them when they were outbid or an auction was cancelled. One entry per currency, totalled across auctions.
-
-        The bidder can withdraw them with `POST /v2/tx/auctions/withdraw-bid-refund`. Anyone can release them to the bidder with `POST /v2/tx/auctions/push-sol-bid-refund` or `POST /v2/tx/auctions/push-bid-refund`.
-      security:
-        - ApiKeyAuth: []
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-            description: Wallet address to report stats for (base58).
-          required: true
-          description: Wallet address to report stats for (base58).
-          name: bidder
-          in: path
-      responses:
-        "200":
-          description: The bidder's held refunds.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    $ref: "#/components/schemas/BidRefundsResponse"
-                required:
-                  - result
-        "400":
-          description: Validation error.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: "Authentication failed: no valid credential was supplied."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "429":
-          description: API-key rate limit exceeded.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-  /v2/auctions/bid-refund-claims/{rentPayer}:
-    get:
-      operationId: getBidRefundClaims
-      tags:
-        - Marketplace
-      summary: Bid refund deposits
-      description: |-
-        Lists the refund claims whose rent `rentPayer` paid, including other bidders' claims and claims already paid out. The wallet that paid for an outbid or cancel transaction pays the claim's rent too, and gets it back when the claim is closed.
-
-        Close a claim whose `closable` is true with `POST /v2/tx/auctions/close-bid-refund-claim`. If `releasable` is true, release the refund to its bidder first.
-      security:
-        - ApiKeyAuth: []
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-            description: Wallet address to report stats for (base58).
-          required: true
-          description: Wallet address to report stats for (base58).
-          name: rentPayer
-          in: path
-      responses:
-        "200":
-          description: Refund claims whose rent this wallet paid.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    $ref: "#/components/schemas/BidRefundClaimsResponse"
-                required:
-                  - result
-        "400":
-          description: Validation error.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "401":
-          description: "Authentication failed: no valid credential was supplied."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "429":
-          description: API-key rate limit exceeded.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
   /v2/blocks:
     get:
       tags:
@@ -10128,6 +10394,51 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
       security:
         - ApiKeyAuth: []
+  /v2/portfolio/import:
+    post:
+      tags:
+        - Portfolio
+      summary: Import wallets
+      description: "Queues the artwork imports for the wallets a device holds, as starting a session for each would, without setting a cookie or recording a login: each address gets a user record if it has none (`lastImportedAt`, never `lastLoginAt` or `firstLoginAt`), and its collector and creator imports are queued, at most once in 6 hours per address. An Ethereum address is imported only when mallow indexes it (a verified creator, a user who signed in within 90 days, or a wallet sent with a signed login, up to 10 different ones per login in 90 days); otherwise nothing is queued for it and it is listed in `notIndexed`. Entries that are not addresses are ignored rather than refused, and listed in `ignored`; `queued` names the addresses an import was queued for. Best effort per address: one that cannot be recorded is skipped. Needs no signature and proves nothing. Limited to 30 requests per 10 minutes per IP, and refused when the client IP is unknown or the limiter is unavailable."
+      operationId: postV2PortfolioImport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PortfolioImportRequest"
+      responses:
+        "200":
+          description: The addresses whose imports were requested, and the entries ignored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/PortfolioImportResult"
+                required:
+                  - result
+        "400":
+          description: "`Invalid request`: no body, or `addresses` empty or longer than 20."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: "`Too many requests!`: more than 30 in 10 minutes from one IP, no client IP, or the limiter is unavailable."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: No address could be recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      security:
+        - ApiKeyAuth: []
   /v2/session:
     post:
       tags:
@@ -10341,7 +10652,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: No such vault.
+          description: "No such vault (`code`: `vault_not_found`)."
           content:
             application/json:
               schema:
@@ -10421,7 +10732,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: No such vault.
+          description: "No such vault (`code`: `vault_not_found`)."
           content:
             application/json:
               schema:
@@ -10501,7 +10812,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: No such vault.
+          description: "No such vault (`code`: `vault_not_found`)."
           content:
             application/json:
               schema:
@@ -10581,7 +10892,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: No such vault.
+          description: "No such vault (`code`: `vault_not_found`)."
           content:
             application/json:
               schema:
@@ -10652,7 +10963,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: No such vault.
+          description: "No such vault (`code`: `vault_not_found`)."
           content:
             application/json:
               schema:
@@ -10732,7 +11043,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: No such vault.
+          description: "No such vault (`code`: `vault_not_found`)."
           content:
             application/json:
               schema:
@@ -10806,7 +11117,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: No such vault.
+          description: "No such vault (`code`: `vault_not_found`)."
           content:
             application/json:
               schema:
@@ -10831,40 +11142,6 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
       security:
         - ApiKeyAuth: []
-  /v2/solana/slot-time:
-    get:
-      operationId: getSolanaSlotTime
-      tags:
-        - Solana
-      summary: Solana slot time
-      description: |-
-        The average time between Solana slots over the last hour of the RPC's performance samples (`getRecentPerformanceSamples`). No API key is needed.
-
-        The samples are read at most once every 24 hours. If they cannot be read, the last value that was read is returned instead, for up to 7 days. A success may be cached for 60 seconds.
-      responses:
-        "200":
-          description: The current average slot time.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    $ref: "#/components/schemas/SolanaSlotTime"
-                required:
-                  - result
-              example:
-                result:
-                  slotTimeMs: 218
-                  sampleSlots: 16512
-                  samplePeriodSecs: 3600
-                  measuredAt: "2026-10-20T05:30:00Z"
-        "503":
-          description: No value has been read yet and the RPC cannot be reached.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
   /v2/tezos/balances:
     get:
       tags:
@@ -11040,11 +11317,613 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
       security:
         - ApiKeyAuth: []
-  /v2/tx/assets/burn:
+  /v2/user/delete:
     post:
-      operationId: burnAsset
       tags:
-        - Transactions (v2)
+        - Users
+      summary: Delete (anonymize) the signed-in user's profile
+      description: "Login required. Anonymizes the caller's profile: `roles` is emptied and `bannerUrl`, `bio`, `displayName`, `username`, `website`, `twitter`, `imageIndexedAt` and `imageUrl` are unset. The `users` row itself survives, as does everything indexed against the raw wallet address — artworks, curations, sale history and offers describe public on-chain events and are not removed. Registered device tokens are deleted, and the response clears the `login-token` cookie, but the client must still tear its own session down. POST rather than DELETE because it is an action on the caller's own session. No body. Requires a signed login: the `login-token` cookie plus a valid `wallet-sig-<login address>` cookie."
+      operationId: postV2UserDelete
+      responses:
+        "200":
+          description: Profile anonymized; the `login-token` cookie is cleared.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/EmptyObject"
+                required:
+                  - result
+        "401":
+          description: Signed login required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No user found for the signed-in address — nothing left to delete.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Failed to delete the profile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      security:
+        - ApiKeyAuth: []
+  /v3/accounts/auction/auction-config/{address}:
+    get:
+      operationId: auctionConfigAccountV3
+      tags:
+        - Accounts
+      summary: Auction config account
+      security:
+        - ApiKeyAuth: []
+      description: Reads the account from Solana and returns it decoded, as `{ viewSlot, account }`. `account` is `null` when the account doesn't exist.
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: AuctionConfig account address (base58). A PDA of the MallowAuction program, derived from seeds `[mint, "auction_config"]` — so it is computable from the artwork mint alone.
+          required: true
+          description: AuctionConfig account address (base58). A PDA of the MallowAuction program, derived from seeds `[mint, "auction_config"]` — so it is computable from the artwork mint alone.
+          name: address
+          in: path
+      responses:
+        "200":
+          description: "The decoded account, or `account: null` when it doesn't exist."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: object
+                    properties:
+                      viewSlot:
+                        type: integer
+                        description: Slot the account was read at.
+                      account:
+                        $ref: "#/components/schemas/AuctionConfigAccount"
+                    required:
+                      - viewSlot
+                      - account
+                required:
+                  - result
+        "400":
+          description: Invalid address, or unknown program/account-type.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: The address decodes to a different program/account-type than the path (absence of the account itself is a 200 with a null account).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: RPC error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/accounts/market/listing/{address}:
+    get:
+      operationId: listingAccountV3
+      tags:
+        - Accounts
+      summary: Listing account
+      security:
+        - ApiKeyAuth: []
+      description: Reads the account from Solana and returns it decoded, as `{ viewSlot, account }`. `account` is `null` when the account doesn't exist.
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Listing account address (base58). A PDA of the MallowMarket program, derived from seeds `["listing", mint]` — so it is computable from the artwork mint alone.
+          required: true
+          description: Listing account address (base58). A PDA of the MallowMarket program, derived from seeds `["listing", mint]` — so it is computable from the artwork mint alone.
+          name: address
+          in: path
+      responses:
+        "200":
+          description: "The decoded account, or `account: null` when it doesn't exist."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: object
+                    properties:
+                      viewSlot:
+                        type: integer
+                        description: Slot the account was read at.
+                      account:
+                        $ref: "#/components/schemas/ListingAccount"
+                    required:
+                      - viewSlot
+                      - account
+                required:
+                  - result
+        "400":
+          description: Invalid address, or unknown program/account-type.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: The address decodes to a different program/account-type than the path (absence of the account itself is a 200 with a null account).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: RPC error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/accounts/market/offer/{address}:
+    get:
+      operationId: offerAccountV3
+      tags:
+        - Accounts
+      summary: Offer account
+      security:
+        - ApiKeyAuth: []
+      description: Reads the account from Solana and returns it decoded, as `{ viewSlot, account }`. `account` is `null` when the account doesn't exist.
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Offer account address (base58). A PDA of the MallowMarket program, derived from seeds `["offer", buyer, asset]`.
+          required: true
+          description: Offer account address (base58). A PDA of the MallowMarket program, derived from seeds `["offer", buyer, asset]`.
+          name: address
+          in: path
+      responses:
+        "200":
+          description: "The decoded account, or `account: null` when it doesn't exist."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: object
+                    properties:
+                      viewSlot:
+                        type: integer
+                        description: Slot the account was read at.
+                      account:
+                        $ref: "#/components/schemas/OfferAccount"
+                    required:
+                      - viewSlot
+                      - account
+                required:
+                  - result
+        "400":
+          description: Invalid address, or unknown program/account-type.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: The address decodes to a different program/account-type than the path (absence of the account itself is a 200 with a null account).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: RPC error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/auctions/{mint}:
+    get:
+      operationId: auctionStateV3
+      tags:
+        - Marketplace
+      summary: Auction state
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Mint address of the artwork (base58).
+          required: true
+          description: Mint address of the artwork (base58).
+          name: mint
+          in: path
+      responses:
+        "200":
+          description: "The auction's state, or `auction: null` if there is no auction for this mint (never created, or already settled or cancelled)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: object
+                    properties:
+                      viewSlot:
+                        type: integer
+                        description: Slot the data was read at. When the response combines several reads, the oldest of their slots.
+                      auction:
+                        $ref: "#/components/schemas/GetAuctionStateResponse"
+                    required:
+                      - viewSlot
+                      - auction
+                required:
+                  - result
+        "400":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/editions/{mint}:
+    get:
+      operationId: editionStateV3
+      tags:
+        - Marketplace
+      summary: Edition state
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Mint address of the artwork (base58).
+          required: true
+          description: Mint address of the artwork (base58).
+          name: mint
+          in: path
+      responses:
+        "200":
+          description: Decoded account state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/GetEditionStateResponse"
+                required:
+                  - result
+        "400":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/editions/{mint}/buyers/{buyer}:
+    get:
+      operationId: editionBuyerStatsV3
+      tags:
+        - Marketplace
+      summary: Edition buyer stats
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Mint address of the artwork (base58).
+          required: true
+          description: Mint address of the artwork (base58).
+          name: mint
+          in: path
+        - schema:
+            type: string
+            minLength: 1
+            description: Wallet address to report stats for (base58).
+          required: true
+          description: Wallet address to report stats for (base58).
+          name: buyer
+          in: path
+      responses:
+        "200":
+          description: The wallet's purchase stats for this edition.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/GetEditionPurchaseStatsV2Response"
+                required:
+                  - result
+        "400":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Listing not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/raffles/{raffle_key}:
+    get:
+      operationId: raffleStateV3
+      tags:
+        - Marketplace
+      summary: Raffle state
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Address of the raffle account (base58).
+          required: true
+          description: Address of the raffle account (base58).
+          name: raffle_key
+          in: path
+      responses:
+        "200":
+          description: "The raffle's state, or `raffle: null` if it no longer exists (cancelled or fully settled)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: object
+                    properties:
+                      viewSlot:
+                        type: integer
+                        description: Slot the data was read at. When the response combines several reads, the oldest of their slots.
+                      raffle:
+                        $ref: "#/components/schemas/GetRaffleStateResponse"
+                    required:
+                      - viewSlot
+                      - raffle
+                required:
+                  - result
+        "400":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/auctions/bid-refunds/{bidder}:
+    get:
+      operationId: getBidRefundsV3
+      tags:
+        - Marketplace
+      summary: Available bid refunds
+      description: |-
+        Lists auction refunds held for a bidder because their wallet couldn't receive them when they were outbid or an auction was cancelled. One entry per currency, totalled across auctions.
+
+        The bidder can withdraw them with `POST /v3/tx/auctions/withdraw-bid-refund`. Anyone can release them to the bidder with `POST /v3/tx/auctions/push-sol-bid-refund` or `POST /v3/tx/auctions/push-bid-refund`.
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Wallet address to report stats for (base58).
+          required: true
+          description: Wallet address to report stats for (base58).
+          name: bidder
+          in: path
+      responses:
+        "200":
+          description: The bidder's held refunds.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/BidRefundsResponse"
+                required:
+                  - result
+        "400":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/auctions/bid-refund-claims/{rentPayer}:
+    get:
+      operationId: getBidRefundClaimsV3
+      tags:
+        - Marketplace
+      summary: Bid refund deposits
+      description: |-
+        Lists the refund claims whose rent `rentPayer` paid, including other bidders' claims and claims already paid out. The wallet that paid for an outbid or cancel transaction pays the claim's rent too, and gets it back when the claim is closed.
+
+        Close a claim whose `closable` is true with `POST /v3/tx/auctions/close-bid-refund-claim`. If `releasable` is true, release the refund to its bidder first.
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Wallet address to report stats for (base58).
+          required: true
+          description: Wallet address to report stats for (base58).
+          name: rentPayer
+          in: path
+      responses:
+        "200":
+          description: Refund claims whose rent this wallet paid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/BidRefundClaimsResponse"
+                required:
+                  - result
+        "400":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/solana/slot-time:
+    get:
+      operationId: getSolanaSlotTimeV3
+      tags:
+        - Solana
+      summary: Solana slot time
+      description: |-
+        The average time between Solana slots over the last hour of the RPC's performance samples (`getRecentPerformanceSamples`). No API key is needed.
+
+        The samples are read at most once every 24 hours. If they cannot be read, the last value that was read is returned instead, for up to 7 days. A success may be cached for 60 seconds.
+      responses:
+        "200":
+          description: The current average slot time.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/SolanaSlotTime"
+                required:
+                  - result
+              example:
+                result:
+                  slotTimeMs: 218
+                  sampleSlots: 16512
+                  samplePeriodSecs: 3600
+                  measuredAt: "2026-10-20T05:30:00Z"
+        "503":
+          description: No value has been read yet and the RPC cannot be reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/tx/assets/burn:
+    post:
+      operationId: burnAssetV3
+      tags:
+        - Transactions (v3)
       summary: Burn
       description: |-
         Builds a transaction that permanently burns an asset. `authority` must be the current owner and is the only signer; the asset's rent is returned to them.
@@ -11094,11 +11973,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/assets/transfer:
+  /v3/tx/assets/transfer:
     post:
-      operationId: transferAsset
+      operationId: transferAssetV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Transfer
       description: |-
         Builds a transfer of `asset` from `authority` to `recipient`.
@@ -11152,11 +12031,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/nft/mint:
+  /v3/tx/nft/mint:
     post:
-      operationId: mintAsset
+      operationId: mintAssetV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Mint
       description: |-
         Builds a mint, signed and paid for by `authority`. `asset` is the new asset's address: generate a fresh keypair for it and sign with it too.
@@ -11214,11 +12093,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/nft/edit:
+  /v3/tx/nft/edit:
     post:
-      operationId: editMetadata
+      operationId: editMetadataV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Edit metadata
       description: |-
         Builds a metadata update for an existing asset, signed by `authority`, which must hold its update authority.
@@ -11270,11 +12149,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/nft/edit-collection-artworks:
+  /v3/tx/nft/edit-collection-artworks:
     post:
-      operationId: editCollectionArtworks
+      operationId: editCollectionArtworksV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Edit collection artworks
       description: |-
         Builds the transactions that add assets to, or remove them from, the Core collection `parentCollection`, signed by `authority`. All four lists are applied together.
@@ -11324,11 +12203,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/offers/create:
+  /v3/tx/offers/create:
     post:
-      operationId: makeOffer
+      operationId: makeOfferV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Make offer
       description: |-
         Builds an offer from `buyer` on `asset` at `price`, in `currencyMint` (SOL when omitted). The funds are held in escrow until the offer is accepted or cancelled.
@@ -11384,11 +12263,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/offers/cancel:
+  /v3/tx/offers/cancel:
     post:
-      operationId: cancelOffer
+      operationId: cancelOfferV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Cancel offer
       description: Builds a transaction cancelling `buyer`'s offer on `asset` and refunding the escrowed funds. Returns `404` if there is no such offer. Bubblegum v2 compressed NFTs (`cnft-v2`) are supported.
       security:
@@ -11435,11 +12314,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/offers/accept:
+  /v3/tx/offers/accept:
     post:
-      operationId: acceptOffer
+      operationId: acceptOfferV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Accept offer
       description: |-
         Builds a transaction in which `seller` accepts `buyer`'s offer on `asset`. The asset goes to the buyer and the escrowed funds to the seller, less fees and royalties.
@@ -11495,13 +12374,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/magic-eden/buy:
+  /v3/tx/magic-eden/buy:
     post:
-      operationId: buyMagicEden
+      operationId: buyMagicEdenV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Buy on Magic Eden
-      description: Builds a purchase of a Magic Eden listing, from an order quoted by `GET /v2/magic-eden/quote`. The purchase fails rather than spend more than `maxPaymentAmount` or `maxSolDebitLamports`. Returns `409` if the order has changed since it was quoted.
+      description: Builds a purchase of a Magic Eden listing, from an order quoted by `GET /v3/magic-eden/quote`. The purchase fails rather than spend more than `maxPaymentAmount` or `maxSolDebitLamports`. Returns `409` if the order has changed since it was quoted.
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -11558,11 +12437,239 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/fixed-price/buy:
+  /v3/tx/collector-crypt/buy:
     post:
-      operationId: buyFixedPrice
+      operationId: buyCollectorCryptV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
+      summary: Buy on Collector Crypt
+      description: Builds a purchase of a listing on Collector Crypt's marketplace, from an order quoted by `GET /v3/collector-crypt/quote`. The buyer pays `price` in USDC and mallow's flat fee in SOL, and is the only signer. The purchase fails rather than pay any other price or take more SOL than `maxSolDebitLamports`. Returns `409` if the listing has changed since it was quoted.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CollectorCryptBuyTxRequest"
+      responses:
+        "200":
+          description: Unsigned transaction(s).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/CollectorCryptBuyTxResponse"
+                required:
+                  - result
+        "400":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Marketplace actions are disabled for the acting account, or for the account on the other side of the trade.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Selected order or revision changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Transaction build or RPC error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/tx/collector-crypt/delist:
+    post:
+      operationId: delistCollectorCryptV3
+      tags:
+        - Transactions (v3)
+      summary: Cancel Collector Crypt listing
+      description: Builds a transaction cancelling `seller`'s listing of `asset` on Collector Crypt's marketplace. The card never left their wallet; the cancel removes the marketplace's hold on it. Only the seller can cancel. mallow charges no fee.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CollectorCryptDelistTxRequest"
+      responses:
+        "200":
+          description: Unsigned transaction(s).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/UnsignedTxResponse"
+                required:
+                  - result
+        "400":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Transaction build or RPC error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/tx/tensor/buy:
+    post:
+      operationId: buyTensorV3
+      tags:
+        - Transactions (v3)
+      summary: Buy on Tensor
+      description: Builds a purchase of a Core or Bubblegum v1 cNFT USDC listing on Tensor's marketplace, from an order quoted by `GET /v3/tensor/quote`. The buyer pays `totalPaymentAmount` in USDC and mallow's flat fee in SOL, and is the only signer. The purchase fails rather than pay more than quoted or take more SOL than `maxSolDebitLamports`. Returns `409` if the listing changed since it was quoted.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TensorBuyTxRequest"
+      responses:
+        "200":
+          description: Unsigned transaction(s).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/TensorBuyTxResponse"
+                required:
+                  - result
+        "400":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Marketplace actions are disabled for the acting account, or for the account on the other side of the trade.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Selected order or revision changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Transaction build or RPC error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/tx/tensor/delist:
+    post:
+      operationId: delistTensorV3
+      tags:
+        - Transactions (v3)
+      summary: Cancel Tensor listing
+      description: Builds a transaction cancelling `seller`'s Tensor listing of `asset` and returning the asset to their wallet. Only the listing's owner can cancel it. mallow charges no fee.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TensorDelistTxRequest"
+      responses:
+        "200":
+          description: Unsigned transaction(s).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/UnsignedTxResponse"
+                required:
+                  - result
+        "400":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Transaction build or RPC error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v3/tx/fixed-price/buy:
+    post:
+      operationId: buyFixedPriceV3
+      tags:
+        - Transactions (v3)
       summary: Fixed-price buy
       description: |-
         Builds a purchase of `asset` at its listed price, signed and paid for by `buyer`. Set `maxPrice` to fail rather than pay more than you expect.
@@ -11622,11 +12729,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/fixed-price/buy-edition:
+  /v3/tx/fixed-price/buy-edition:
     post:
-      operationId: buyEdition
+      operationId: buyEditionV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Buy edition
       description: |-
         Builds the transactions that print `quantity` copies (1 to 25) of `masterEdition` for `buyer`, one transaction per copy. Each comes with the `mintAccount` of the copy it prints.
@@ -11679,11 +12786,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/fixed-price/create:
+  /v3/tx/fixed-price/create:
     post:
-      operationId: createListing
+      operationId: createListingV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Create listing
       description: |-
         Builds a fixed-price listing of `asset` by `seller` at `price`, in `currencyMint` (SOL when omitted). `seller` must own the asset.
@@ -11739,11 +12846,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/fixed-price/cancel:
+  /v3/tx/fixed-price/cancel:
     post:
-      operationId: cancelListing
+      operationId: cancelListingV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Cancel listing
       description: Builds a transaction cancelling `seller`'s listing of `asset` and returning the asset to them. Bubblegum v2 compressed NFTs (`cnft-v2`) are supported.
       security:
@@ -11790,11 +12897,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/fixed-price/update:
+  /v3/tx/fixed-price/update:
     post:
-      operationId: updateListing
+      operationId: updateListingV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Update listing
       description: Builds a transaction changing the price of `seller`'s listing of `asset` to `newPrice`. Nothing else about the listing changes; to change anything else, cancel it and list again. Bubblegum v2 compressed NFTs (`cnft-v2`) are supported.
       security:
@@ -11847,11 +12954,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/auctions/create:
+  /v3/tx/auctions/create:
     post:
-      operationId: createAuction
+      operationId: createAuctionV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Create auction
       description: |-
         Builds an auction of `asset` by `seller`.
@@ -11907,16 +13014,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/auctions/bid:
+  /v3/tx/auctions/bid:
     post:
-      operationId: placeBid
+      operationId: placeBidV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Place bid
       description: |-
         Builds a bid of `bidAmount` on `asset`'s auction, signed and paid for by `bidder`. The bid must meet the reserve price and beat the current bid by the minimum increment.
 
-        The previous high bidder is refunded when the bid confirms. If their wallet can't receive the refund, it is held for them to withdraw; see `GET /v2/auctions/bid-refunds/{bidder}`.
+        The previous high bidder is refunded when the bid confirms. If their wallet can't receive the refund, it is held for them to withdraw; see `GET /v3/auctions/bid-refunds/{bidder}`.
 
         Returns `400` if the asset has no active auction, or if the auction is restricted to an allowlist the bidder isn't on.
 
@@ -11971,11 +13078,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/auctions/withdraw-bid-refund:
+  /v3/tx/auctions/withdraw-bid-refund:
     post:
-      operationId: withdrawBidRefund
+      operationId: withdrawBidRefundV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Withdraw bid refund
       description: |-
         Builds a transaction that pays out all of a bidder's held auction refunds in one currency (`mint`). The bidder signs.
@@ -12025,11 +13132,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/auctions/push-bid-refund:
+  /v3/tx/auctions/push-bid-refund:
     post:
-      operationId: pushBidRefund
+      operationId: pushBidRefundV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Release token refund
       description: Builds a transaction that releases a bidder's held token refund to a bidder-owned token account, without the bidder signing. `payer` signs and pays. Without `destination`, the refund goes to the bidder's associated token account, created at `payer`'s expense if missing; if that account can't receive the refund, a new sponsor-funded token account owned by the bidder is created instead, and the transaction comes back partially signed. Keep that signature when `payer` signs.
       security:
@@ -12076,13 +13183,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/auctions/push-sol-bid-refund:
+  /v3/tx/auctions/push-sol-bid-refund:
     post:
-      operationId: pushSolBidRefund
+      operationId: pushSolBidRefundV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Release SOL refund
-      description: Builds a transaction that releases a bidder's held SOL refund to their wallet, without the bidder signing. Anyone can sign and pay as `payer`. It works only once the wallet can receive SOL; to send the refund elsewhere, the bidder uses `POST /v2/tx/auctions/withdraw-bid-refund`.
+      description: Builds a transaction that releases a bidder's held SOL refund to their wallet, without the bidder signing. Anyone can sign and pay as `payer`. It works only once the wallet can receive SOL; to send the refund elsewhere, the bidder uses `POST /v3/tx/auctions/withdraw-bid-refund`.
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -12127,13 +13234,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/auctions/close-bid-refund-claim:
+  /v3/tx/auctions/close-bid-refund-claim:
     post:
-      operationId: closeBidRefundClaim
+      operationId: closeBidRefundClaimV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Close refund claim
-      description: Builds a transaction that closes an empty refund claim and returns its rent to `rentPayer`, the wallet that paid it, who signs. Any refund left in the claim must be paid out first. Find claims with `GET /v2/auctions/bid-refund-claims/{rentPayer}`.
+      description: Builds a transaction that closes an empty refund claim and returns its rent to `rentPayer`, the wallet that paid it, who signs. Any refund left in the claim must be paid out first. Find claims with `GET /v3/auctions/bid-refund-claims/{rentPayer}`.
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -12178,13 +13285,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/auctions/cancel:
+  /v3/tx/auctions/cancel:
     post:
-      operationId: cancelAuction
+      operationId: cancelAuctionV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Cancel auction
-      description: Builds a transaction cancelling `asset`'s auction and returning the asset to `seller`. Only an auction with no bids can be cancelled; otherwise wait for it to end and settle it with `POST /v2/tx/auctions/settle`.
+      description: Builds a transaction cancelling `asset`'s auction and returning the asset to `seller`. Only an auction with no bids can be cancelled; otherwise wait for it to end and settle it with `POST /v3/tx/auctions/settle`.
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -12229,11 +13336,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/auctions/settle:
+  /v3/tx/auctions/settle:
     post:
-      operationId: settleAuction
+      operationId: settleAuctionV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Settle auction
       description: |-
         Builds the transaction that completes an ended auction. The asset goes to the winner, and the proceeds pay the marketplace fee, the creators' royalties and the seller. Anyone can sign as `authority`, so the winner doesn't have to wait for the seller.
@@ -12283,11 +13390,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/raffles/buy-tickets:
+  /v3/tx/raffles/buy-tickets:
     post:
-      operationId: buyRaffleTickets
+      operationId: buyRaffleTicketsV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Buy raffle tickets
       description: |-
         Builds a purchase of `ticketCount` tickets in raffle `raffleKey`, signed and paid for by `buyer`.
@@ -12343,11 +13450,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/raffles/cancel:
+  /v3/tx/raffles/cancel:
     post:
-      operationId: cancelRaffle
+      operationId: cancelRaffleV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Cancel raffle
       description: Builds a transaction cancelling raffle `raffleKey` and returning the prize to `creator`, who must have created it. Tickets already sold become refundable.
       security:
@@ -12394,11 +13501,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/raffles/claim-prize:
+  /v3/tx/raffles/claim-prize:
     post:
-      operationId: claimRafflePrize
+      operationId: claimRafflePrizeV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Claim raffle prize
       description: Builds the transaction that sends a drawn raffle's prize to its winner. Anyone can sign as `authority`; the prize always goes to the winner. Fails if the raffle hasn't been drawn.
       security:
@@ -12445,13 +13552,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/tx/raffles/claim-proceeds:
+  /v3/tx/raffles/claim-proceeds:
     post:
-      operationId: claimRaffleProceeds
+      operationId: claimRaffleProceedsV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Claim raffle proceeds
-      description: Builds the transaction that pays a finished raffle's ticket revenue to `creator`, who signs. The marketplace fee and creators' royalties are deducted. The prize is delivered separately, with `POST /v2/tx/raffles/claim-prize`.
+      description: Builds the transaction that pays a finished raffle's ticket revenue to `creator`, who signs. The marketplace fee and creators' royalties are deducted. The prize is delivered separately, with `POST /v3/tx/raffles/claim-prize`.
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -12496,13 +13603,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/magic-eden/quote:
+  /v3/magic-eden/quote:
     get:
-      operationId: quoteMagicEdenBuy
+      operationId: quoteMagicEdenBuyV3
       tags:
-        - Transactions (v2)
+        - Transactions (v3)
       summary: Magic Eden buy quote
-      description: "Quotes buying `mintAccount` from its Magic Eden listing: the price, fees and royalties, the total the buyer pays, and whether they can afford it. When it can't be bought, `available` is `false` and `reason` says why. Pass the quote's `orderId` and `revision` to `POST /v2/tx/magic-eden/buy`."
+      description: "Quotes buying `mintAccount` from its Magic Eden listing: the price, fees and royalties, the total the buyer pays, and whether they can afford it. When it can't be bought, `available` is `false` and `reason` says why. Pass the quote's `orderId` and `revision` to `POST /v3/tx/magic-eden/buy`."
       security:
         - ApiKeyAuth: []
       parameters:
@@ -12554,45 +13661,122 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v2/user/delete:
-    post:
+  /v3/collector-crypt/quote:
+    get:
+      operationId: quoteCollectorCryptBuyV3
       tags:
-        - Users
-      summary: Delete (anonymize) the signed-in user's profile
-      description: "Login required. Anonymizes the caller's profile: `roles` is emptied and `bannerUrl`, `bio`, `displayName`, `username`, `website`, `twitter`, `imageIndexedAt` and `imageUrl` are unset. The `users` row itself survives, as does everything indexed against the raw wallet address — artworks, curations, sale history and offers describe public on-chain events and are not removed. Registered device tokens are deleted, and the response clears the `login-token` cookie, but the client must still tear its own session down. POST rather than DELETE because it is an action on the caller's own session. No body. Requires a signed login: the `login-token` cookie plus a valid `wallet-sig-<login address>` cookie."
-      operationId: postV2UserDelete
+        - Transactions (v3)
+      summary: Collector Crypt buy quote
+      description: "Quotes buying `mintAccount` from its listing on Collector Crypt's marketplace: the price in USDC, the SOL the purchase can take, and whether the buyer can afford it. When it can't be bought, `available` is `false` and `reason` says why. Pass the quote's `orderId` and `price` to `POST /v3/tx/collector-crypt/buy`."
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - schema:
+            type: string
+            pattern: ^[1-9A-HJ-NP-Za-km-z]{32,44}$
+          required: true
+          name: mintAccount
+          in: query
+        - schema:
+            type: string
+            pattern: ^[1-9A-HJ-NP-Za-km-z]{32,44}$
+          required: true
+          name: buyer
+          in: query
       responses:
         "200":
-          description: Profile anonymized; the `login-token` cookie is cleared.
+          description: Current purchase availability and quote
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   result:
-                    $ref: "#/components/schemas/EmptyObject"
+                    $ref: "#/components/schemas/CollectorCryptBuyQuoteResponse"
                 required:
                   - result
-        "401":
-          description: Signed login required.
+        "400":
+          description: Invalid query
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-        "404":
-          description: No user found for the signed-in address — nothing left to delete.
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
-          description: Failed to delete the profile.
+          description: RPC or quote error
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /v3/tensor/quote:
+    get:
+      operationId: quoteTensorBuyV3
+      tags:
+        - Transactions (v3)
+      summary: Tensor buy quote
+      description: "Quotes buying `mintAccount` from its USDC listing on Tensor's marketplace: the seller price, creator royalty, Tensor's 2% taker fee, the total USDC payment, the SOL the purchase can take, and whether the buyer can afford it. When it can't be bought, `available` is `false` and `reason` says why. Pass the quote's `orderId`, `sellerPrice`, `totalPaymentAmount` and `totalSolDebitLamports` to `POST /v3/tx/tensor/buy`."
       security:
         - ApiKeyAuth: []
+      parameters:
+        - schema:
+            type: string
+            pattern: ^[1-9A-HJ-NP-Za-km-z]{32,44}$
+          required: true
+          name: mintAccount
+          in: query
+        - schema:
+            type: string
+            pattern: ^[1-9A-HJ-NP-Za-km-z]{32,44}$
+          required: true
+          name: buyer
+          in: query
+      responses:
+        "200":
+          description: Current purchase availability and quote
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    $ref: "#/components/schemas/TensorBuyQuoteResponse"
+                required:
+                  - result
+        "400":
+          description: Invalid query
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: "Authentication failed: no valid credential was supplied."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: API-key rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: RPC or quote error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 webhooks: {}
 tags:
   - name: Auth
@@ -12633,7 +13817,7 @@ tags:
     description: Raw on-chain program accounts, parsed.
   - name: Transactions (v1)
     description: The older transaction builders, and transaction status checks.
-  - name: Transactions (v2)
+  - name: Transactions (v3)
     description: The current unsigned-transaction builders.
   - name: OpenSea
     description: Quoting, preparing and confirming the purchase of an OpenSea listing on Ethereum.

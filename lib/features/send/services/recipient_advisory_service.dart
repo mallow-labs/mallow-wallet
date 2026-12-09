@@ -34,6 +34,20 @@ class RecipientAdvisoryService {
   final SolanaRpcService _solana;
   final EthereumRpcService _ethereum;
 
+  /// Short-TTL cache keyed by `chain:normalizedAddress` so re-entering confirm
+  /// or sending to the same recipient repeatedly doesn't re-run 1 Solana or 3
+  /// Ethereum RPC calls every time.
+  ///
+  /// Only an answer every read contributed to is kept. A read that failed makes
+  /// the answer "unknown", and rule 1 turns unknown into "no advisory" for that
+  /// one call: caching it would hold the warning back from a contract or a
+  /// token account for the whole TTL, on every send sheet, because one request
+  /// timed out.
+  static const _cacheTtl = Duration(seconds: 60);
+  static const _maxCacheEntries = 128;
+  final Map<String, ({RecipientAdvisory? advisory, DateTime expiresAt})>
+  _cache = {};
+
   /// The most severe advisory for [address] on [chain], or null when the
   /// recipient looks like an ordinary funded wallet (or nothing could be
   /// determined).
@@ -41,14 +55,30 @@ class RecipientAdvisoryService {
     required Chain chain,
     required String address,
   }) async {
-    switch (chain) {
-      case Chain.solana:
-        return _detectSolana(address);
-      case Chain.ethereum:
-        return _detectEthereum(address);
-      case Chain.tezos:
-        return _detectTezos(address);
+    if (chain == Chain.tezos) return _detectTezos(address);
+    final normalized = chain == Chain.ethereum
+        ? address.toLowerCase()
+        : address;
+    final key = '${chain.name}:$normalized';
+    final now = DateTime.now();
+    final cached = _cache[key];
+    if (cached != null && now.isBefore(cached.expiresAt)) {
+      return cached.advisory;
     }
+    final reads = _ReadTally();
+    final advisory = chain == Chain.solana
+        ? await _detectSolana(address, reads)
+        : await _detectEthereum(address, reads);
+    _cache.remove(key);
+    if (reads.anyFailed) return advisory;
+    _cache[key] = (
+      advisory: advisory,
+      expiresAt: DateTime.now().add(_cacheTtl),
+    );
+    while (_cache.length > _maxCacheEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+    return advisory;
   }
 
   /// Solana: token account > PDA > unfunded.
@@ -56,13 +86,16 @@ class RecipientAdvisoryService {
   /// The off-curve test is local, so it still stands when the RPC read fails —
   /// note that an ATA is itself off-curve, which is why "token account" is
   /// ranked above "program address" rather than being a separate banner.
-  Future<RecipientAdvisory?> _detectSolana(String address) async {
+  Future<RecipientAdvisory?> _detectSolana(
+    String address,
+    _ReadTally reads,
+  ) async {
     final isProgramAddress = _isOffCurve(address);
 
     // Only `owner` is read, so the account's data is sliced to nothing — a
     // pasted program id or a large PDA would otherwise pull hundreds of KB of
     // base64 over mobile data on the confirm path.
-    final account = await _soft(
+    final account = await reads.soft(
       () => _solana.getAccountInfo(
         address,
         encoding: Encoding.base64,
@@ -98,12 +131,17 @@ class RecipientAdvisoryService {
   /// *outgoing* transactions, so this is "no ether and never signed anything",
   /// which deliberately still fires on a receive-only address: an account that
   /// has never transacted is worth a second look even when tokens landed in it.
-  Future<RecipientAdvisory?> _detectEthereum(String address) async {
-    final codeFuture = _soft(() => _ethereum.hasContractCode(address));
-    final balanceFuture = _soft(() => _ethereum.getBalance(address));
-    final nonceFuture = _soft(() => _ethereum.getNonce(address));
+  Future<RecipientAdvisory?> _detectEthereum(
+    String address,
+    _ReadTally reads,
+  ) async {
+    final codeFuture = reads.soft(() => _ethereum.hasContractCode(address));
+    final balanceFuture = reads.soft(() => _ethereum.getBalance(address));
+    final nonceFuture = reads.soft(() => _ethereum.getNonce(address));
 
     if (await codeFuture ?? false) {
+      // Answered by the code read alone, which succeeded: the warning does
+      // not wait for the other two, and their outcome cannot change it.
       return const RecipientAdvisory(
         RecipientAdvisoryKind.contract,
         'This address is a contract, not a standard wallet — '
@@ -157,11 +195,20 @@ class RecipientAdvisoryService {
       return false;
     }
   }
+}
 
-  static Future<T?> _soft<T>(Future<T> Function() read) async {
+/// Counts the reads of one [RecipientAdvisoryService.detect] call that failed.
+///
+/// A failed read still resolves to null (fail soft), and [anyFailed] is what
+/// keeps the resulting answer out of the cache.
+class _ReadTally {
+  bool anyFailed = false;
+
+  Future<T?> soft<T>(Future<T> Function() read) async {
     try {
       return await read();
     } catch (e) {
+      anyFailed = true;
       debugPrint('[RecipientAdvisory] read failed (advisory suppressed): $e');
       return null;
     }

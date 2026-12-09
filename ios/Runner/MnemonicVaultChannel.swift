@@ -19,6 +19,13 @@ class MnemonicVaultChannel: NSObject, FlutterPlugin {
     /// Distinct service tag so vault items don't collide with flutter_secure_storage items.
     static let service = "art.mallow.vault"
 
+    /// Dedicated serial queue so Keychain IPC never blocks the main UI thread
+    /// while preserving strict write-then-read ordering.
+    private let queue = DispatchQueue(
+        label: "art.mallow.wallet.mnemonic_vault",
+        qos: .userInitiated
+    )
+
     static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(
             name: channelName,
@@ -29,9 +36,16 @@ class MnemonicVaultChannel: NSObject, FlutterPlugin {
     }
 
     func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        let finish: (Any?) -> Void = { value in
+            DispatchQueue.main.async {
+                result(value)
+            }
+        }
         // Enumeration takes no key: it lists every account under the service.
         if call.method == "listKeys" {
-            vaultListKeys(result: result)
+            queue.async { [weak self] in
+                self?.vaultListKeys(result: finish)
+            }
             return
         }
         guard let args = call.arguments as? [String: Any],
@@ -45,12 +59,18 @@ class MnemonicVaultChannel: NSObject, FlutterPlugin {
                 result(FlutterError(code: "invalid_args", message: "Missing value", details: nil))
                 return
             }
-            vaultWrite(key: key, value: value, result: result)
+            queue.async { [weak self] in
+                self?.vaultWrite(key: key, value: value, result: finish)
+            }
         case "read":
             let prompt = args["prompt"] as? String ?? "Authenticate to access your wallet"
-            vaultRead(key: key, prompt: prompt, result: result)
+            queue.async { [weak self] in
+                self?.vaultRead(key: key, prompt: prompt, result: finish)
+            }
         case "delete":
-            vaultDelete(key: key, result: result)
+            queue.async { [weak self] in
+                self?.vaultDelete(key: key, result: finish)
+            }
         default:
             result(FlutterMethodNotImplemented)
         }

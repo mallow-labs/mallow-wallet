@@ -134,6 +134,11 @@ class _BrowserStartScreenState extends State<BrowserStartScreen> {
     final session = _walletSession;
     if (session == null || !sl.isRegistered<WalletRepository>()) return null;
     final active = await sl<WalletRepository>().getActiveWallet();
+    // As the browser does: a Profile session not yet rebuilt lists no
+    // wallets, so its active signer stands in for them.
+    if (session.isProfileMode && session.activeProfile == null) {
+      return active?.chainEnum == Chain.solana ? active : null;
+    }
     return session.sessionWallets
         .where((w) => w.chainEnum == Chain.solana && w.id == active?.id)
         .firstOrNull;

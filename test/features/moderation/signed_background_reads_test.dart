@@ -276,7 +276,7 @@ void main() {
     auth = AuthService(api, walletManager, storage, dio);
     blocks = BlockStore(
       ModerationRepository(
-        MallowApiV2Client(dio, baseUrl: Config.apiV2BaseUrl),
+        MallowApiV2Client(dio, baseUrl: Config.apiVersionedRootUrl),
       ),
       auth,
     );

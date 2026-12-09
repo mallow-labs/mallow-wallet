@@ -352,7 +352,7 @@ void main() {
       adapter = _JsonAdapter(body);
       final dio = Dio()..httpClientAdapter = adapter;
       service = RemoteConfigService(
-        MallowApiV2Client(dio, baseUrl: Config.apiV2BaseUrl),
+        MallowApiV2Client(dio, baseUrl: Config.apiVersionedRootUrl),
       );
     }
 

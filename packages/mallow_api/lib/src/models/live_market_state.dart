@@ -30,7 +30,7 @@ sealed class AuctionLiveState with _$AuctionLiveState {
 
 /// Live `Rafffle` PDA snapshot. Used by `RaffleRepository` for
 /// authoritative draw / claim state. Matches the v2
-/// `GET /v2/raffles/:raffle_key` response (`RaffleStateResponse`).
+/// `GET /v3/raffles/:raffle_key` response (`RaffleStateResponse`).
 @freezed
 sealed class RaffleLiveState with _$RaffleLiveState {
   const factory RaffleLiveState({
@@ -61,7 +61,7 @@ sealed class RaffleLiveState with _$RaffleLiveState {
 }
 
 /// DAS-derived edition state. Returned by
-/// `GET /v2/editions/:mint`. The backend wraps
+/// `GET /v3/editions/:mint`. The backend wraps
 /// `getSupplyInfoFromDigitalAsset` + `isPrintableMasterEditionFromSupplyType`
 /// so the dispatcher doesn't need to re-implement token-standard-aware
 /// branching in Dart. Drives `BuyEditionSheet` ↔ `BuySheet` routing and
@@ -101,7 +101,7 @@ sealed class EditionSupplyInfo with _$EditionSupplyInfo {
       _$EditionSupplyInfoFromJson(json);
 }
 
-/// Response body for `GET /v2/editions/:mint/buyers/:buyer`. Drives the
+/// Response body for `GET /v3/editions/:mint/buyers/:buyer`. Drives the
 /// `ArtworkBuyEditionSheet` "Wallet limit reached" / "Not allowlisted"
 /// disabled states.
 @freezed

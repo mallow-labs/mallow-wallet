@@ -13,7 +13,7 @@ class AuctionRepository {
   final MallowApiV2Client _apiV2;
 
   /// Build an unsigned `createAuction` transaction via the v2
-  /// `POST /v2/tx/auctions/create` route. The payload is wrapped in the
+  /// `POST /v3/tx/auctions/create` route. The payload is wrapped in the
   /// `{ result }` envelope: [UnsignedTxWithSetupResponse.tx] is always the
   /// listing transaction, and a compressed NFT whose eventual settle would not
   /// fit the 1232-byte packet raw *also* carries

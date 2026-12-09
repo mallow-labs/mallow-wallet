@@ -68,9 +68,8 @@ void main() {
           body: ImportWalletMenu(
             onGoogleSignIn: () async => null,
             onAppleSignIn: () async => null,
-            onPrivateKeyTap: () {},
-            onHardwareWalletTap: () {},
             onRecoveryPhraseTap: () {},
+            onMoreOptionsTap: () {},
           ),
         ),
       ),

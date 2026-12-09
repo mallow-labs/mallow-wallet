@@ -331,13 +331,28 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
   /// Picks 4 random [SpotlightArtwork]s from the user's collection.
   /// Falls back to the top 30 trending artworks from the home feed if the
   /// user owns no artworks.
+  ///
+  /// When [useCacheOnly] is true (instant cache-first paint), reads only the
+  /// local SQLite portfolio snapshot and never triggers a live network call.
+  /// When [preloadedOwned] is supplied, avoids repeating the network fetch.
   Future<List<SpotlightArtwork>> _buildSpotlightArtworks(
-    api.HomeFeedResponse feed,
-  ) async {
+    api.HomeFeedResponse feed, {
+    bool useCacheOnly = false,
+    List<PortfolioArtwork>? preloadedOwned,
+  }) async {
     try {
-      final result = await _portfolioRepository.getOwnedArtworks();
-      if (result.artworks.isNotEmpty) {
-        final shuffled = List.of(result.artworks)..shuffle(Random());
+      final List<PortfolioArtwork> owned;
+      if (preloadedOwned != null) {
+        owned = preloadedOwned;
+      } else if (useCacheOnly) {
+        final snapshot = await _portfolioRepository.getCachedSnapshot();
+        owned = snapshot?.artworks.artworks ?? const [];
+      } else {
+        final result = await _portfolioRepository.getOwnedArtworks();
+        owned = result.artworks;
+      }
+      if (owned.isNotEmpty) {
+        final shuffled = List.of(owned)..shuffle(Random());
         return shuffled
             .take(4)
             .map(
@@ -407,40 +422,94 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
         jsonEncode((b as dynamic).toJson());
   }
 
-  /// Fetch one supplementary section and emit it the moment it lands — but
-  /// only if it changed vs [baseline]. Returns the raw response so the caller
-  /// can persist the combined cache. Failures are swallowed so one broken
-  /// endpoint never takes down the rest of the screen.
-  Future<T?> _fetchSection<T extends Object>(
-    Emitter<HomeState> emit, {
-    required Future<T> Function() fetch,
-    required T? baseline,
-    required HomeLoaded Function(HomeLoaded current, T response) apply,
-  }) async {
-    try {
-      final response = await fetch();
-      if (!_sectionUnchanged(baseline, response)) {
-        final current = state;
-        if (current is HomeLoaded) emit(apply(current, response));
-      }
-      return response;
-    } catch (e) {
-      debugPrint('[HomeBloc] Supplementary fetch failed: $e');
-      return null;
-    }
-  }
-
-  /// Fetch fresh feed + supplementary sections and emit them progressively,
-  /// each landing independently. [baseline] is the last-cached payload, used
+  /// Fetch fresh feed + supplementary sections in parallel and emit them
+  /// progressively as each lands. [baseline] is the last-cached payload, used
   /// to skip unchanged sections. Persists the combined result at the end.
   Future<void> _revalidate(
     Emitter<HomeState> emit, {
     required CachedHomeSections? baseline,
   }) async {
+    // Kick off all 6 independent network fetches immediately at t=0 so
+    // spotlight owned artworks and supplementary feeds do not wait behind
+    // /home.
+    final ownedFuture = () async {
+      try {
+        return (await _portfolioRepository.getOwnedArtworks()).artworks;
+      } catch (e) {
+        debugPrint(
+          '[HomeBloc] Failed to fetch owned artworks for spotlight: $e',
+        );
+        return null;
+      }
+    }();
+
+    final feedReady = Completer<bool>();
+    api.HomeRecommendedResponse? recommended;
+    api.HomeDiscoverResponse? discover;
+    api.HomePopularCollectionsResponse? popularCollections;
+    api.HomePopularCurationsResponse? popularCurations;
+
+    Future<T?> runSupplementary<T extends Object>({
+      required Future<T> Function() fetch,
+      required T? baselineValue,
+      required HomeLoaded Function(HomeLoaded current, T response) apply,
+    }) async {
+      try {
+        // Start the HTTP call immediately, before feedReady completes.
+        final response = await fetch();
+        // Wait for the primary feed to land (or fail) before emitting on a
+        // cache-less cold start, so an error on /home isn't masked by a
+        // partial supplementary section.
+        final ok = await feedReady.future;
+        if (!ok || isClosed) return response;
+        if (!_sectionUnchanged(baselineValue, response)) {
+          final current = state;
+          if (current is HomeLoaded) emit(apply(current, response));
+        }
+        return response;
+      } catch (e) {
+        debugPrint('[HomeBloc] Supplementary fetch failed: $e');
+        return null;
+      }
+    }
+
+    final supplementaryFuture = Future.wait([
+      runSupplementary<api.HomeRecommendedResponse>(
+        fetch: _repository.fetchHomeRecommended,
+        baselineValue: baseline?.recommended,
+        apply: (current, r) => current.copyWith(
+          recommendedCategories: _repository.mapRecommendedCategories(r),
+        ),
+      ).then((r) => recommended = r),
+      runSupplementary<api.HomeDiscoverResponse>(
+        fetch: _repository.fetchHomeDiscover,
+        baselineValue: baseline?.discover,
+        apply: (current, r) =>
+            current.copyWith(artists: _repository.mapDiscoverArtists(r)),
+      ).then((r) => discover = r),
+      runSupplementary<api.HomePopularCollectionsResponse>(
+        fetch: _repository.fetchHomePopularCollections,
+        baselineValue: baseline?.popularCollections,
+        apply: (current, r) => current.copyWith(
+          popularCollections: _repository.mapPopularCollections(r),
+        ),
+      ).then((r) => popularCollections = r),
+      runSupplementary<api.HomePopularCurationsResponse>(
+        fetch: _repository.fetchHomePopularCurations,
+        baselineValue: baseline?.popularCurations,
+        apply: (current, r) =>
+            current.copyWith(curations: _repository.mapPopularCurations(r)),
+      ).then((r) => popularCurations = r),
+    ]);
+
     // 1. Feed drives featured listings, trending artists and the spotlight.
     final feedResult = await Result.guard(() async {
       final feed = await _repository.fetchHomeFeed();
-      final spotlightArtworks = await _buildSpotlightArtworks(feed);
+      final owned = await ownedFuture;
+      final spotlightArtworks = await _buildSpotlightArtworks(
+        feed,
+        preloadedOwned: owned,
+      );
       return (feed, spotlightArtworks);
     });
 
@@ -458,7 +527,9 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
             ),
           );
         }
+        feedReady.complete(true);
       case ResultFailure(:final error):
+        feedReady.complete(false);
         debugPrint('[HomeBloc] Feed fetch failed: ${error.message}');
         final current = state;
         if (current is HomeLoaded) {
@@ -471,45 +542,8 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
         return;
     }
 
-    // 2. Supplementary sections — fetched in parallel, each emitted the moment
-    //    it resolves rather than waiting on the slowest of the four.
-    api.HomeRecommendedResponse? recommended;
-    api.HomeDiscoverResponse? discover;
-    api.HomePopularCollectionsResponse? popularCollections;
-    api.HomePopularCurationsResponse? popularCurations;
-
-    await Future.wait([
-      _fetchSection<api.HomeRecommendedResponse>(
-        emit,
-        fetch: _repository.fetchHomeRecommended,
-        baseline: baseline?.recommended,
-        apply: (current, r) => current.copyWith(
-          recommendedCategories: _repository.mapRecommendedCategories(r),
-        ),
-      ).then((r) => recommended = r),
-      _fetchSection<api.HomeDiscoverResponse>(
-        emit,
-        fetch: _repository.fetchHomeDiscover,
-        baseline: baseline?.discover,
-        apply: (current, r) =>
-            current.copyWith(artists: _repository.mapDiscoverArtists(r)),
-      ).then((r) => discover = r),
-      _fetchSection<api.HomePopularCollectionsResponse>(
-        emit,
-        fetch: _repository.fetchHomePopularCollections,
-        baseline: baseline?.popularCollections,
-        apply: (current, r) => current.copyWith(
-          popularCollections: _repository.mapPopularCollections(r),
-        ),
-      ).then((r) => popularCollections = r),
-      _fetchSection<api.HomePopularCurationsResponse>(
-        emit,
-        fetch: _repository.fetchHomePopularCurations,
-        baseline: baseline?.popularCurations,
-        apply: (current, r) =>
-            current.copyWith(curations: _repository.mapPopularCurations(r)),
-      ).then((r) => popularCurations = r),
-    ]);
+    // 2. Wait for all in-flight supplementary sections to finish applying.
+    await supplementaryFuture;
 
     // 3. Persist the combined result. Sections that failed this round fall
     //    back to the baseline so a transient error doesn't wipe the cache.
@@ -540,7 +574,10 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     final baselineResult = await Result.guard(() async {
       final cached = await _repository.getCachedHomeSections();
       if (cached == null) return null;
-      final spotlightArtworks = await _buildSpotlightArtworks(cached.feed);
+      final spotlightArtworks = await _buildSpotlightArtworks(
+        cached.feed,
+        useCacheOnly: true,
+      );
       return (cached, spotlightArtworks);
     });
 

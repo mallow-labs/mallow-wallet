@@ -70,7 +70,7 @@ ArtworkDetails _buyNowArtwork({double amount = 1000000000}) => ArtworkDetails(
   buyNowMetadata: BuyNowMetadata(amount: amount, listingAccount: 'LISTPDA'),
 );
 
-/// The flat `/v2/accounts/market/listing/...` record (u64 amounts are
+/// The flat `/v3/accounts/market/listing/...` record (u64 amounts are
 /// decimal strings on the wire, times are raw unix ints).
 AccountUpdate _listingAccount({
   required String price,
@@ -91,7 +91,7 @@ AccountUpdate _listingAccount({
   'slot': slot,
 });
 
-/// The flat `/v2/accounts/auction/auction-config/...` record.
+/// The flat `/v3/accounts/auction/auction-config/...` record.
 AccountUpdate _auctionConfigAccount({
   required String reservePrice,
   String? highestBidAmount,
@@ -979,7 +979,7 @@ void main() {
   });
 
   test('snapshot prime preserves the raw on-chain bid amount', () async {
-    // The GET /v2/auctions/:mint snapshot returns the bid in raw atomic units
+    // The GET /v3/auctions/:mint snapshot returns the bid in raw atomic units
     // (bidMint's smallest unit) — the same unit the indexed byMint value and
     // every price widget expect (the widget divides by the token's decimals).
     // The overlay must pass it through unscaled; dividing by 1e9 (a legacy

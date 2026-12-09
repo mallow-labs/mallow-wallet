@@ -4,7 +4,7 @@ import 'package:mallow_wallet/core/result/app_failure.dart';
 import 'package:mallow_wallet/core/result/result.dart';
 
 DioException _http(int status, Object? body) {
-  final options = RequestOptions(path: '/v2/tx/fixed-price/buy');
+  final options = RequestOptions(path: '/v3/tx/fixed-price/buy');
   return DioException(
     requestOptions: options,
     type: DioExceptionType.badResponse,

@@ -705,4 +705,68 @@ void main() {
       await bloc.close();
     });
   });
+
+  group('every refused PIN attempt is a new state', () {
+    test(
+      'two checks in a row that cannot run both reach the lock screen',
+      () async {
+        final bloc = buildBloc();
+        bloc.add(const AppLockEvent.init());
+        await settle();
+        when(
+          () => storage.verifyPin(any()),
+        ).thenThrow(PlatformException(code: 'read_failed'));
+
+        final seen = <AppLockState>[];
+        final sub = bloc.stream.listen(seen.add);
+        bloc.add(const AppLockEvent.unlockWithPin(correctPin));
+        await settle();
+        bloc.add(const AppLockEvent.unlockWithPin(correctPin));
+        await settle();
+        await sub.cancel();
+
+        // Without a distinct state the second refusal was dropped as equal to
+        // the first, and the keypad stayed disabled waiting for it.
+        expect(seen, hasLength(2));
+        final first = seen[0] as AppLockStateLocked;
+        final second = seen[1] as AppLockStateLocked;
+        expect(first.wrongPinAttempt && second.wrongPinAttempt, isTrue);
+        expect(second.pinAttempt, first.pinAttempt + 1);
+        expect(
+          second.failedAttempts,
+          first.failedAttempts,
+          reason: 'not counted',
+        );
+        await bloc.close();
+      },
+    );
+
+    test(
+      'two tries during the same cooldown both reach the lock screen',
+      () async {
+        when(() => storage.loadFailedPinAttempts()).thenAnswer((_) async => 5);
+        when(() => storage.loadPinCooldownUntil()).thenAnswer(
+          (_) async => DateTime.now().add(const Duration(seconds: 30)),
+        );
+        final bloc = buildBloc();
+        bloc.add(const AppLockEvent.init());
+        await settle();
+
+        final seen = <AppLockState>[];
+        final sub = bloc.stream.listen(seen.add);
+        bloc.add(const AppLockEvent.unlockWithPin(wrongPin));
+        await settle();
+        bloc.add(const AppLockEvent.unlockWithPin(wrongPin));
+        await settle();
+        await sub.cancel();
+
+        expect(seen, hasLength(2));
+        expect(
+          (seen[1] as AppLockStateLocked).pinAttempt,
+          (seen[0] as AppLockStateLocked).pinAttempt + 1,
+        );
+        await bloc.close();
+      },
+    );
+  });
 }

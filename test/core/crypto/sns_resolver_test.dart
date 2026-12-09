@@ -6,11 +6,11 @@ import 'package:mallow_wallet/core/crypto/sns_resolver.dart';
 /// Every fixture below is a real mainnet account, captured so the decode +
 /// selection rules can be exercised without a network round trip.
 ///
-/// - `bonfida.sol` — plain domain, resolves to its registry owner.
-/// - `bobtoshi.sol` — carries a Solana-validated SNS-IP-5 `SOL` record.
-/// - `chiba.sol` — wrapped as an NFT: its registry owner is the tokenizer PDA,
+/// - `bonfida.sns` — plain domain, resolves to its registry owner.
+/// - `bobtoshi.sns` — carries a Solana-validated SNS-IP-5 `SOL` record.
+/// - `chiba.sns` — wrapped as an NFT: its registry owner is the tokenizer PDA,
 ///   which is off-curve and cannot receive funds.
-/// - `vesting_lsdai_team2.sol` — carries a legacy signed `SOL` record whose
+/// - `vesting_lsdai_team2.sns` — carries a legacy signed `SOL` record whose
 ///   content differs from the registry owner and whose signature still checks
 ///   out, so the record (not the owner) is the payable address.
 const _plainRegistry =
@@ -43,7 +43,7 @@ const _vestingSolRecordV1 =
     'MhK8I1C82vMJZmb2VRCtji8JHxOWJxRs0CAOiN8M';
 const _vestingRecordContent = '4vy73qsxstL6q5rXWyCLEMJtdwrLH9vqacYm5Sbht8eU';
 
-/// Header of `vesting_lsdai_team2.sol`'s registry. Only the owner (bytes
+/// Header of `vesting_lsdai_team2.sns`'s registry. Only the owner (bytes
 /// 32..64) participates in resolution, so a header is enough.
 List<int> _registryOwnedBy(String ownerBase58) => [
   ...List<int>.filled(32, 0),
@@ -55,15 +55,19 @@ const _vestingOwner = 'H8qDPn7iMZCs8EBwhCHpBrXjvxWgnX6GUmsC2qQvmKvp';
 
 void main() {
   group('SnsResolver.isSnsDomain', () {
-    test('accepts a .sns domain and a legacy .sol domain', () {
+    test('accepts a .sns domain', () {
       expect(SnsResolver.isSnsDomain('mallow.sns'), isTrue);
-      expect(SnsResolver.isSnsDomain('mallow.sol'), isTrue);
+    });
+
+    test('rejects a .sol name, which SNS no longer owns', () {
+      // `.sol` is the Solana Record Service's suffix now. Reading it here would
+      // pay whoever owns the `.sns` name of the same label.
+      expect(SnsResolver.isSnsDomain('mallow.sol'), isFalse);
     });
 
     test('rejects a bare suffix with no name', () {
       // Keeps the resolver from issuing a request for an empty name.
       expect(SnsResolver.isSnsDomain('.sns'), isFalse);
-      expect(SnsResolver.isSnsDomain('.sol'), isFalse);
     });
 
     test('rejects strings without an SNS suffix', () {
@@ -75,8 +79,8 @@ void main() {
 
     test('is case-insensitive and trims surrounding whitespace', () {
       expect(SnsResolver.isSnsDomain('MALLOW.SNS'), isTrue);
-      expect(SnsResolver.isSnsDomain('  mallow.sol  '), isTrue);
-      expect(SnsResolver.isSnsDomain('mallow.Sol'), isTrue);
+      expect(SnsResolver.isSnsDomain('  mallow.sns  '), isTrue);
+      expect(SnsResolver.isSnsDomain('mallow.Sns'), isTrue);
     });
 
     test('a Solana base58 address is NOT an SNS domain', () {
@@ -85,29 +89,13 @@ void main() {
         isFalse,
       );
     });
-
-    test('only .sol counts as legacy', () {
-      expect(SnsResolver.isLegacySolDomain('mallow.sol'), isTrue);
-      expect(SnsResolver.isLegacySolDomain('mallow.sns'), isFalse);
-    });
-  });
-
-  group('SnsResolver.snsNameFor', () {
-    test('reads a .sol name as its .sns twin', () {
-      expect(SnsResolver.snsNameFor(' Bonfida.SOL '), 'bonfida.sns');
-      expect(SnsResolver.snsNameFor('dex.bonfida.sol'), 'dex.bonfida.sns');
-    });
-
-    test('leaves a .sns name alone', () {
-      expect(SnsResolver.snsNameFor('bonfida.sns'), 'bonfida.sns');
-    });
   });
 
   group('SnsResolver.deriveAccountKeys', () {
     // A wrong derivation reads someone else's account, so these are pinned to
     // addresses verified against mainnet.
     test('derives the registry account of a second-level domain', () async {
-      final keys = await SnsResolver.deriveAccountKeys('bobtoshi.sol');
+      final keys = await SnsResolver.deriveAccountKeys('bobtoshi.sns');
       expect(
         keys!.registry.toBase58(),
         'G2KGzA6ZZTrER4qJCtfecNYzW7Nn9pQrh8UyBWgCmvx3',
@@ -115,7 +103,7 @@ void main() {
     });
 
     test('derives the nft record and both SOL record accounts', () async {
-      final keys = await SnsResolver.deriveAccountKeys('bonfida.sol');
+      final keys = await SnsResolver.deriveAccountKeys('bonfida.sns');
       expect(
         keys!.registry.toBase58(),
         'Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb',
@@ -138,32 +126,20 @@ void main() {
 
     test('derives a subdomain under its parent, not the root', () async {
       // Matches the SNS SDK's own derivation test vector.
-      final keys = await SnsResolver.deriveAccountKeys('dex.bonfida.sol');
+      final keys = await SnsResolver.deriveAccountKeys('dex.bonfida.sns');
       expect(
         keys!.registry.toBase58(),
         'HoFfFXqFHAC8RP3duuQNzag1ieUwJRBv1HtRNiWFq4Qu',
       );
     });
 
-    test('derives .sns and legacy .sol to the same registry', () async {
-      // SNS kept its registry when it moved to `.sns`: the label is the key.
-      final sns = await SnsResolver.deriveAccountKeys('bobtoshi.sns');
-      final sol = await SnsResolver.deriveAccountKeys('bobtoshi.sol');
-      expect(
-        sns!.registry.toBase58(),
-        'G2KGzA6ZZTrER4qJCtfecNYzW7Nn9pQrh8UyBWgCmvx3',
-      );
-      expect(sol!.all, sns.all);
-      expect(
-        (await SnsResolver.deriveAccountKeys(
-          'dex.bonfida.sns',
-        ))!.registry.toBase58(),
-        'HoFfFXqFHAC8RP3duuQNzag1ieUwJRBv1HtRNiWFq4Qu',
-      );
+    test('derives nothing for a .sol name', () async {
+      expect(await SnsResolver.deriveAccountKeys('bobtoshi.sol'), isNull);
+      expect(await SnsResolver.deriveAccountKeys('bobtoshi'), isNull);
     });
 
     test('is case- and whitespace-insensitive', () async {
-      final keys = await SnsResolver.deriveAccountKeys('  BOBTOSHI.SOL ');
+      final keys = await SnsResolver.deriveAccountKeys('  BOBTOSHI.SNS ');
       expect(
         keys!.registry.toBase58(),
         'G2KGzA6ZZTrER4qJCtfecNYzW7Nn9pQrh8UyBWgCmvx3',
@@ -175,11 +151,10 @@ void main() {
       () async {
         // SNS supports one level of subdomain; anything deeper is not a domain.
         expect(
-          await SnsResolver.deriveAccountKeys('deep.sub.alice.sol'),
+          await SnsResolver.deriveAccountKeys('deep.sub.alice.sns'),
           isNull,
         );
-        expect(await SnsResolver.deriveAccountKeys('.sol'), isNull);
-        expect(await SnsResolver.deriveAccountKeys('sub..sol'), isNull);
+        expect(await SnsResolver.deriveAccountKeys('sub..sns'), isNull);
         expect(await SnsResolver.deriveAccountKeys('.sns'), isNull);
       },
     );
@@ -192,11 +167,11 @@ void main() {
     late SnsAccountKeys vestingKeys;
 
     setUpAll(() async {
-      plainKeys = (await SnsResolver.deriveAccountKeys('bonfida.sol'))!;
-      chibaKeys = (await SnsResolver.deriveAccountKeys('chiba.sol'))!;
-      bobtoshiKeys = (await SnsResolver.deriveAccountKeys('bobtoshi.sol'))!;
+      plainKeys = (await SnsResolver.deriveAccountKeys('bonfida.sns'))!;
+      chibaKeys = (await SnsResolver.deriveAccountKeys('chiba.sns'))!;
+      bobtoshiKeys = (await SnsResolver.deriveAccountKeys('bobtoshi.sns'))!;
       vestingKeys = (await SnsResolver.deriveAccountKeys(
-        'vesting_lsdai_team2.sol',
+        'vesting_lsdai_team2.sns',
       ))!;
     });
 
@@ -226,7 +201,7 @@ void main() {
     test(
       'a tokenized domain resolves through its NFT, not the registry owner',
       () async {
-        // chiba.sol's registry owner is the tokenizer PDA. Paying it would burn
+        // chiba.sns's registry owner is the tokenizer PDA. Paying it would burn
         // the transfer, so the mint must be surfaced for a holder lookup.
         final result = await SnsResolver.resolveFromAccounts(
           keys: chibaKeys,

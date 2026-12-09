@@ -11,7 +11,7 @@ class FixedPriceRepository {
   final MallowApiV2Client _apiV2;
 
   /// Build an unsigned listing transaction via the v2
-  /// `POST /v2/tx/fixed-price/create` route. The payload is wrapped in the
+  /// `POST /v3/tx/fixed-price/create` route. The payload is wrapped in the
   /// `{ result }` envelope. When the listing needs a lookup table that does
   /// not exist yet, [CreateFixedPriceTxResponse.setupTx] is also populated
   /// and must be signed and confirmed first.

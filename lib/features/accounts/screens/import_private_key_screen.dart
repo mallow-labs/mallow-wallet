@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -6,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/router/auth_state_notifier.dart';
 import '../../../core/security/redacted.dart';
+import '../../../core/session/session_manager.dart';
 import '../../../di.dart';
 import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/widgets/app_snack_bar.dart';
@@ -56,6 +59,24 @@ class _ImportPrivateKeyBodyState extends State<_ImportPrivateKeyBody> {
     super.dispose();
   }
 
+  /// Leaves the screen once the key is stored. The summary keeps its
+  /// "Adding..." state until this navigates.
+  Future<void> _onImported() async {
+    final authNotifier = sl<AuthStateNotifier>();
+    if (!authNotifier.hasCompletedOnboarding) {
+      // A first import whose address a mallow profile links starts the session
+      // on that profile rather than on the key's own account.
+      await sl<SessionManager>().adoptImportedProfile();
+      if (!mounted) return;
+      authNotifier.onWalletCreated();
+      context.go(AppRoutes.biometricSetup);
+    } else {
+      AppSnackBar.show(context, 'Wallet imported');
+      DrawerSignal.showAccountsOnNextOpen = true;
+      context.go(AppRoutes.home);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -70,17 +91,7 @@ class _ImportPrivateKeyBodyState extends State<_ImportPrivateKeyBody> {
               } else {
                 state.maybeWhen(
                   importing: () {},
-                  imported: (_) {
-                    final authNotifier = sl<AuthStateNotifier>();
-                    if (!authNotifier.hasCompletedOnboarding) {
-                      authNotifier.onWalletCreated();
-                      context.go(AppRoutes.biometricSetup);
-                    } else {
-                      AppSnackBar.show(context, 'Wallet imported');
-                      DrawerSignal.showAccountsOnNextOpen = true;
-                      context.go(AppRoutes.home);
-                    }
-                  },
+                  imported: (_) => unawaited(_onImported()),
                   orElse: () => _summarySnapshot = null,
                 );
               }

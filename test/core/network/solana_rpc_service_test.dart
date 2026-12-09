@@ -398,8 +398,9 @@ void main() {
         expect(result.success, isFalse);
         expect(result.error, contains('Instruction 2 failed'));
         expect(result.error, isNot(contains('Simulation request failed')));
-        // First attempt carried the accounts config; the retry dropped it.
-        expect(sawAccountsConfig, [true, false]);
+        // Raw JSON parsing handles `accounts: [null]` directly on the first
+        // attempt instead of paying for a second simulation RPC.
+        expect(sawAccountsConfig, [true]);
       },
     );
   });

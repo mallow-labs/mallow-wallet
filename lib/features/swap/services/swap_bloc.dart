@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -14,6 +15,8 @@ import '../../../core/analytics/transaction_ledger.dart';
 import '../../../core/config/remote_config.dart';
 import '../../../core/crypto/wallet_manager.dart';
 import '../../../core/data/mallow_tokens.dart' as mallow_tokens;
+import '../../../core/network/solana_rpc_service.dart'
+    show SolanaTransactionUnconfirmedException, SolanaTxStatus;
 import '../../../core/models/account.dart' show WalletType;
 import '../../../core/result/app_failure.dart';
 import '../../../core/result/result.dart';
@@ -29,6 +32,7 @@ import '../../../shared/utils/chain.dart';
 import '../../portfolio/models/token_balance.dart';
 import '../../portfolio/services/balance_optimistic_updater.dart';
 import '../data/swap_repository.dart';
+import '../swap_constants.dart';
 
 export '../../../core/services/transaction_flow_state.dart';
 
@@ -505,10 +509,28 @@ class SwapBloc extends Bloc<SwapEvent, SwapState> {
       case ResultFailure(:final error):
         emit(
           state.copyWith(
-            flow: TxFlowFailure(error.prefixedWith('Failed to get quote')),
+            flow: TxFlowFailure(
+              _solReserveFailure(sellToken, rawAmount) ??
+                  error.prefixedWith('Failed to get quote'),
+            ),
           ),
         );
     }
+  }
+
+  /// A refused quote that sells native SOL down to less than the swap's
+  /// reserve is, almost always, Jupiter finding no SOL left for the fees and
+  /// the accounts the swap opens; its own answer ("Failed to get quotes")
+  /// does not say so. Null when the amount leaves the reserve intact.
+  static AppFailure? _solReserveFailure(TokenBalance sellToken, int rawAmount) {
+    if (!sellToken.isNative) return null;
+    if (sellToken.rawBalance - rawAmount >= SwapConstants.maxReserveLamports) {
+      return null;
+    }
+    return const AppFailure.validation(
+      'Keep at least ${SwapConstants.maxReserveLabel} for network fees and '
+      'the accounts a swap opens',
+    );
   }
 
   Future<void> _onExecute(SwapExecute event, Emitter<SwapState> emit) async {
@@ -659,9 +681,10 @@ class SwapBloc extends Bloc<SwapEvent, SwapState> {
         unsignedTx: SignedTx.fromBytes(base64Decode(unsignedBase64)),
       );
       if (!isClosed) emit(state.copyWith(flow: const TxFlowBroadcasting()));
-      final response = await _repository.executeOrder(
-        signedTransaction: signed.encode(),
+      final response = await _submitUltra(
+        signed: signed,
         requestId: order.requestId,
+        emit: emit,
       );
       if (!response.isSuccess) {
         throw AppFailure.network(response.error ?? 'Swap was not confirmed');
@@ -677,6 +700,144 @@ class SwapBloc extends Bloc<SwapEvent, SwapState> {
       );
       return signature;
     });
+  }
+
+  /// The whole time a sent Ultra order is chased, from the first `/execute`.
+  /// Jupiter accepts the same signed transaction and request id again for
+  /// about two minutes and answers with that order's status rather than a
+  /// second swap; by then the order's blockhash has expired, so nothing sent
+  /// can still land later.
+  @visibleForTesting
+  static Duration ultraExecuteDeadline = const Duration(seconds: 150);
+
+  /// The longest one `/execute` attempt may take before it is given up and
+  /// the same order resent. Well inside [ultraExecuteDeadline], so a slow
+  /// first answer still leaves room to ask again (when Jupiter pays the fee
+  /// a resend is the only way to learn the outcome: there is no local
+  /// signature to look up).
+  @visibleForTesting
+  static Duration ultraAttemptTimeout = ultraExecuteReceiveTimeout;
+
+  /// The least time an attempt is given, even when the deadline is closer.
+  @visibleForTesting
+  static Duration ultraAttemptFloor = const Duration(seconds: 5);
+
+  /// The pause between two resends of a lost `/execute`.
+  @visibleForTesting
+  static Duration ultraResendDelay = const Duration(seconds: 3);
+
+  /// Copy shown while a lost `/execute` answer is being chased.
+  static const ultraStillConfirmingLabel = 'Still confirming your swap…';
+
+  /// Sends the signed Ultra order to `/execute`, and when the answer is lost
+  /// (a timeout, a dropped connection, a 5xx or 429) chases it rather than
+  /// failing: the swap may already be on-chain, and a failure here would
+  /// invite the user to swap a second time.
+  ///
+  /// Each attempt is capped at [ultraAttemptTimeout], or the time left before
+  /// [ultraExecuteDeadline] when that is shorter (never under a few seconds).
+  /// After a lost answer it resends the **same** signed transaction and
+  /// request id (Jupiter deduplicates them, so a resend can only report on
+  /// the one order) and, when the transaction's own signature is known
+  /// locally, asks the RPC whether it landed. The flow stays on broadcasting
+  /// meanwhile. Nothing here ever builds a new order. Past the deadline it
+  /// ends as *unconfirmed*, not failed: the copy sends the user to their
+  /// activity, and no "Swap failed" prefix or retry is offered. It stops as
+  /// soon as the bloc is closed.
+  Future<UltraExecuteResponseDto> _submitUltra({
+    required SignedTx signed,
+    required String requestId,
+    required Emitter<SwapState> emit,
+  }) async {
+    final encoded = signed.encode();
+    final localSignature = ultraLocalSignature(signed);
+    final deadline = DateTime.now().add(ultraExecuteDeadline);
+    Duration left() => deadline.difference(DateTime.now());
+    var chasing = false;
+    while (true) {
+      if (isClosed) throw _ultraUnconfirmed(localSignature);
+      var attempt = left();
+      if (attempt > ultraAttemptTimeout) attempt = ultraAttemptTimeout;
+      if (attempt < ultraAttemptFloor) attempt = ultraAttemptFloor;
+      try {
+        return await _repository
+            .executeOrder(signedTransaction: encoded, requestId: requestId)
+            .timeout(attempt);
+      } on DioException catch (e) {
+        if (!ultraOutcomeUnknown(e)) rethrow;
+      } on TimeoutException {
+        // Given up on this attempt; the request may still be landing it.
+      }
+      if (isClosed) throw _ultraUnconfirmed(localSignature);
+      if (!chasing) {
+        chasing = true;
+        emit(
+          state.copyWith(
+            flow: const TxFlowBroadcasting(label: ultraStillConfirmingLabel),
+          ),
+        );
+      }
+      if (localSignature != null) {
+        SolanaTxStatus? status;
+        try {
+          status = await _repository.rpcService.transactionStatus(
+            localSignature,
+          );
+        } catch (_) {
+          // An RPC blip says nothing either way: resend and ask again.
+        }
+        if (isClosed) throw _ultraUnconfirmed(localSignature);
+        if (status != null && status.landed) {
+          if (status.err != null) {
+            throw const AppFailure.network(
+              'The swap landed but failed on-chain. Nothing was swapped.',
+            );
+          }
+          return UltraExecuteResponseDto(
+            status: 'Success',
+            signature: localSignature,
+          );
+        }
+      }
+      final remaining = left();
+      if (remaining <= Duration.zero) throw _ultraUnconfirmed(localSignature);
+      await Future<void>.delayed(
+        remaining < ultraResendDelay ? remaining : ultraResendDelay,
+      );
+      if (isClosed) throw _ultraUnconfirmed(localSignature);
+      if (left() <= Duration.zero) throw _ultraUnconfirmed(localSignature);
+    }
+  }
+
+  /// A chased order whose outcome is still unknown: unconfirmed, so the
+  /// sheet shows "check your activity" and no retry.
+  static AppFailure _ultraUnconfirmed(String? signature) => AppFailure.network(
+    "We couldn't confirm this swap yet. Check your activity before you try "
+    'again.',
+    SolanaTransactionUnconfirmedException(signature ?? ''),
+  );
+
+  /// The signed Ultra transaction's id, when this wallet's signature is its
+  /// first one. When Jupiter pays the fee it signs first, at `/execute`, so
+  /// the first slot is still empty here and only a resend can report.
+  @visibleForTesting
+  static String? ultraLocalSignature(SignedTx signed) {
+    if (signed.signatures.isEmpty) return null;
+    final first = signed.signatures.first;
+    if (first.bytes.every((b) => b == 0)) return null;
+    return first.toBase58();
+  }
+
+  /// Whether an `/execute` that ended in [e] may still have gone through:
+  /// no answer at all, or a 5xx or 429. A 4xx answer is a refusal.
+  @visibleForTesting
+  static bool ultraOutcomeUnknown(DioException e) {
+    final status = e.response?.statusCode;
+    if (status == null) {
+      return e.type != DioExceptionType.cancel &&
+          e.type != DioExceptionType.badCertificate;
+    }
+    return status == 429 || status >= 500;
   }
 
   /// Classic route: have Jupiter compile the swap for [taker], then sign,

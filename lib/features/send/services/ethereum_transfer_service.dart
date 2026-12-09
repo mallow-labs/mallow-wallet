@@ -83,7 +83,7 @@ class _EthTxParams {
 /// ([WalletManager.signEthereumTransaction]), and the send flow into a single
 /// prepare → sign → broadcast → confirm path.
 ///
-/// The **calldata is built server-side** (`/v2/tx/assets/transfer`, native/erc20
+/// The **calldata is built server-side** (`/v3/tx/assets/transfer`, native/erc20
 /// branch) and validated on-device by a two-part safety gate before signing —
 /// mirroring the EVM artwork-transfer flow:
 ///
@@ -473,18 +473,40 @@ class EthereumTransferService {
     required String source,
     required _EthTxParams params,
   }) async {
-    // Two independent reads — fetch concurrently rather than serially.
-    final results = await Future.wait<Object>([
-      _rpc.getFeeData(),
-      _rpc.estimateGas(
-        from: source,
-        to: params.to.with0x,
-        valueWei: params.value == BigInt.zero ? null : params.value,
-        data: params.data,
-      ),
-    ]);
-    final fee = results[0] as EthFeeData;
-    final estimatedGas = results[1] as BigInt;
+    // Reuse a fresh or in-flight `suggestedGasFees` response when the caller
+    // kicked off `gasMarket()` concurrently, avoiding an extra
+    // `eth_getBlockByNumber("latest")` RPC. Falls back to `_rpc.getFeeData()`
+    // whenever no gas-market fetch is active or it fails to parse.
+    final gasFuture = _rpc.estimateGas(
+      from: source,
+      to: params.to.with0x,
+      valueWei: params.value == BigInt.zero ? null : params.value,
+      data: params.data,
+    );
+    final activeMarket = _rpc.activeSuggestedGasFees;
+    final EthFeeData fee;
+    final BigInt estimatedGas;
+    if (activeMarket != null) {
+      // Awaited one after the other, not as `(gasFuture, activeMarket).wait`:
+      // both are already in flight, so this costs no time, and a record wait
+      // reports a failed estimate as a `ParallelWaitError`. The caller reads
+      // the estimate's own error: a revert has to arrive as the
+      // [EthereumRpcException] it is, with its reason. [activeMarket] never
+      // fails (a failed fetch resolves to null), so nothing is left unheard
+      // when the estimate throws first.
+      estimatedGas = await gasFuture;
+      final rawMarket = await activeMarket;
+      // Null for a response with no usable fee, which the parser would
+      // otherwise hand back as a fee of zero.
+      final fromMarket = rawMarket == null
+          ? null
+          : EthGasMarket.feeDataFromSuggestedGasFees(rawMarket);
+      fee = fromMarket ?? await _rpc.getFeeData();
+    } else {
+      final results = await Future.wait<Object>([_rpc.getFeeData(), gasFuture]);
+      fee = results[0] as EthFeeData;
+      estimatedGas = results[1] as BigInt;
+    }
     final gasLimit =
         (estimatedGas *
                 BigInt.from(_gasHeadroomNum) ~/

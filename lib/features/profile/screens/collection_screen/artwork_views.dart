@@ -5,11 +5,13 @@ part of '../collection_screen.dart';
 class _CollectionArtGrid extends StatelessWidget {
   const _CollectionArtGrid({
     required this.artworks,
+    required this.isLoading,
     required this.onTap,
     required this.onLongPress,
   });
 
   final List<PortfolioArtwork> artworks;
+  final bool isLoading;
   final ValueChanged<PortfolioArtwork> onTap;
   final ValueChanged<PortfolioArtwork> onLongPress;
 
@@ -30,6 +32,9 @@ class _CollectionArtGrid extends StatelessWidget {
           addAutomaticKeepAlives: false,
           addRepaintBoundaries: false,
           (context, index) {
+            if (index >= artworks.length) {
+              return const ArtworkGridTileSkeleton(showArtist: false);
+            }
             final artwork = artworks[index];
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -77,7 +82,11 @@ class _CollectionArtGrid extends StatelessWidget {
               ),
             );
           },
-          childCount: artworks.length,
+          childCount:
+              artworks.length +
+              (isLoading
+                  ? loadingGridTileCount(context, loaded: artworks.length)
+                  : 0),
         ),
       ),
     );

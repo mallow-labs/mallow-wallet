@@ -1284,6 +1284,50 @@ void main() {
         _expectHold();
       });
 
+      testWidgets('made by DFlow keeps the card and the hold, even once '
+          'DFlow is listed', (tester) async {
+        // DFlow gives a swap account's close authority to whichever address
+        // its caller passes in.
+        const dflow = 'DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH';
+        Future<void> pumpClose(String origin) => _pump(
+          tester,
+          _review(
+            accounts: const [
+              AccountChange(
+                kind: AccountChangeKind.authority,
+                address: 'token-account',
+                program: tokenProgram,
+                description: 'Change token authority (type 3)',
+                beneficiary: programDelegate,
+                evidence: ReviewEvidence.requestedInstruction,
+              ),
+            ],
+            programCalls: [
+              ReviewProgramCall(program: origin),
+              const ReviewProgramCall(program: tokenProgram),
+            ],
+            delegatedBy: {
+              'token-account': {origin},
+            },
+          ),
+          programLabels: ValueNotifier(const {
+            dflow: 'DFlow Aggregator',
+            market: 'Tensor Marketplace',
+            tokenProgram: 'Token Program',
+          }),
+          size: const Size(600, 1400),
+        );
+
+        await pumpClose(dflow);
+        expect(find.text('AUTHORITY'), findsOneWidget);
+        _expectHold();
+
+        // The same change from a listed program that is no pass-through.
+        await pumpClose(market);
+        expect(find.text('AUTHORITY'), findsNothing);
+        _expectTap();
+      });
+
       testWidgets('to someone\'s wallet, untraced, beside an unlisted '
           'program or on a failed simulation gets the card and the hold', (
         tester,

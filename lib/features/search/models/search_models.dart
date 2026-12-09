@@ -185,6 +185,8 @@ class FilterResultItem {
     this.creatorUsername,
     this.creatorAddress,
     this.nsfw = false,
+    this.curationId,
+    this.artworkCount,
   });
 
   final String title;
@@ -202,6 +204,12 @@ class FilterResultItem {
   /// blurred (with an eye-icon reveal) unless the viewer's show-NSFW setting
   /// is on.
   final bool nsfw;
+
+  /// Set on a row of the curations drilldown: the id that opens the
+  /// curation, and that a report of it is matched by. The curator is
+  /// [creatorUsername] / [creatorAddress].
+  final String? curationId;
+  final int? artworkCount;
 }
 
 /// UI model for a user search result.

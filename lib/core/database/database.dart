@@ -12,6 +12,7 @@ import 'package:sentry_flutter/sentry_flutter.dart' show SentryLevel;
 
 import '../security/secure_storage.dart';
 import '../services/sentry_service.dart';
+import '../utils/background_isolate.dart';
 import 'reopenable_executor.dart';
 
 part 'database.g.dart';
@@ -87,6 +88,9 @@ class Accounts extends Table {
 }
 
 /// Wallet — HD, imported key, view-only, social, or hardware.
+@TableIndex(name: 'wallets_account_id', columns: {#accountId})
+@TableIndex(name: 'wallets_address', columns: {#address})
+@TableIndex(name: 'wallets_seed_phrase_id', columns: {#seedPhraseId})
 class Wallets extends Table {
   /// UUID primary key
   TextColumn get id => text()();
@@ -164,6 +168,12 @@ class Wallets extends Table {
 
   /// Explicit display order (for drag-to-reorder)
   IntColumn get sortIndex => integer().withDefault(const Constant(0))();
+
+  /// When this wallet was last in the active session (Unix seconds). Null
+  /// until it first is, which ranks it by [createdAt] after every wallet that
+  /// has been used. Written by [MallowDatabase.markWalletsUsed] only; it orders
+  /// the device's addresses when the app asks the backend to import their art.
+  IntColumn get lastUsedAt => integer().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -400,6 +410,8 @@ class CachedJupiterTokenInfo extends Table {
 ///
 /// Heavily cached (24h TTL, see `JupiterVerifiedTokenListService`): the upstream
 /// payload is ~5 MB, so it must not be re-fetched per search or per sheet open.
+@TableIndex(name: 'cached_jupiter_token_list_volume', columns: {#dailyVolume})
+@TableIndex(name: 'cached_jupiter_token_list_cached_at', columns: {#cachedAt})
 class CachedJupiterTokenList extends Table {
   /// Token mint address.
   TextColumn get mint => text()();
@@ -485,6 +497,10 @@ class CachedEvmTokenInfo extends Table {
 ///
 /// Rows are pre-shaped `api.Activity` JSON as returned by
 /// `/v1/mobile/transfers` — no client-side re-mapping on read.
+@TableIndex(
+  name: 'token_transfers_wallet_mint_timestamp',
+  columns: {#walletAddress, #mint, #timestamp},
+)
 class TokenTransfers extends Table {
   /// Wallet address whose history this row belongs to.
   TextColumn get walletAddress => text()();
@@ -513,6 +529,10 @@ class TokenTransfers extends Table {
 }
 
 /// Activity/transaction history.
+@TableIndex(
+  name: 'activities_wallet_timestamp',
+  columns: {#walletAddress, #timestamp},
+)
 class Activities extends Table {
   /// Transaction signature (unique identifier)
   TextColumn get txId => text()();
@@ -682,7 +702,7 @@ class MallowDatabase extends _$MallowDatabase {
   }
 
   @override
-  int get schemaVersion => 26;
+  int get schemaVersion => 28;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -764,8 +784,40 @@ class MallowDatabase extends _$MallowDatabase {
         // already on the device gets it at its next sign-in.
         await _addColumnIfMissing(m, wallets, wallets.socialIdentityId);
       }
+      if (from < 27) {
+        // When each wallet was last in the active session. Nullable: wallets
+        // already on the device rank by creation time until they are next used.
+        await _addColumnIfMissing(m, wallets, wallets.lastUsedAt);
+      }
+      if (from < 28) {
+        // Secondary indexes on the hot query columns (account/address wallet
+        // lookups, activity feed ordering, swap token list volume/freshness,
+        // and per-token transfer history). Checked against sqlite_master so an
+        // interrupted upgrade or pre-existing table index is safe to repeat.
+        for (final index in [
+          walletsAccountId,
+          walletsAddress,
+          walletsSeedPhraseId,
+          cachedJupiterTokenListVolume,
+          cachedJupiterTokenListCachedAt,
+          tokenTransfersWalletMintTimestamp,
+          activitiesWalletTimestamp,
+        ]) {
+          await _createIndexIfMissing(m, index);
+        }
+      }
     },
   );
+
+  Future<void> _createIndexIfMissing(Migrator m, Index index) async {
+    final existing = await customSelect(
+      "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+      variables: [Variable.withString(index.entityName)],
+    ).get();
+    if (existing.isEmpty) {
+      await m.createIndex(index);
+    }
+  }
 
   /// `ADD COLUMN`, skipped when [table] already has [column].
   ///
@@ -960,6 +1012,30 @@ class MallowDatabase extends _$MallowDatabase {
           ..where((t) => t.seedPhraseId.equals(seedPhraseId))
           ..orderBy([(t) => OrderingTerm.asc(t.sortIndex)]))
         .get();
+  }
+
+  /// Every wallet, most recently used first: by [Wallets.lastUsedAt]
+  /// descending, then wallets never used by [Wallets.createdAt] descending.
+  Future<List<Wallet>> getWalletsByRecentUse() {
+    return (select(wallets)..orderBy([
+          (t) => OrderingTerm(
+            expression: t.lastUsedAt,
+            mode: OrderingMode.desc,
+            nulls: NullsOrder.last,
+          ),
+          (t) => OrderingTerm.desc(t.createdAt),
+        ]))
+        .get();
+  }
+
+  /// Stamps the wallets in [ids] as used at [usedAt] (Unix seconds). Ids with
+  /// no row are ignored.
+  Future<void> markWalletsUsed(Iterable<String> ids, int usedAt) {
+    final idList = ids.toSet().toList();
+    if (idList.isEmpty) return Future.value();
+    return (update(wallets)..where((t) => t.id.isIn(idList))).write(
+      WalletsCompanion(lastUsedAt: Value(usedAt)),
+    );
   }
 
   /// Returns the maximum sortIndex for wallets, optionally filtered by
@@ -1724,17 +1800,58 @@ Future<QueryExecutor> _openEncryptedDatabase(
   // `hexKey`. Defining it inline here would capture the enclosing scope
   // (including `storage`), and `SecureWalletStorage` holds an
   // _AsyncCompleter that's not sendable to the background isolate.
-  final setupEncryption = _makeSetupEncryption(resolution.key);
+  final hexKey = resolution.key;
+  final setupEncryption = _makeSetupEncryption(hexKey, enableWal: true);
 
   if (file.existsSync()) {
-    probeEncryptedDatabase(
-      file,
-      setupEncryption,
-      migrationSuspected: resolution.migrationSuspected,
+    final probeResult = await runInBackgroundIsolate(
+      _probeEncryptedDatabaseTask,
+      (filePath: file.path, hexKey: hexKey),
     );
+    if (probeResult.quarantined) {
+      final migrationSuspected = resolution.migrationSuspected;
+      unawaited(
+        SentryService.captureMessage(
+          migrationSuspected
+              ? 'Encrypted DB failed the header check after a key re-mint with '
+                    'no Keychain data present (likely device migration); file '
+                    'quarantined and recreated'
+              : 'Encrypted DB failed the header check (SQLITE_NOTADB); '
+                    'file quarantined and recreated',
+          level: migrationSuspected ? SentryLevel.info : SentryLevel.error,
+          extras: {
+            'extendedResultCode': probeResult.extendedResultCode,
+            'reason': migrationSuspected ? 'no-keychain-data' : 'unknown',
+          },
+        ),
+      );
+    }
   }
 
   return NativeDatabase.createInBackground(file, setup: setupEncryption);
+}
+
+({bool quarantined, int? extendedResultCode}) _probeEncryptedDatabaseTask(
+  ({String filePath, String hexKey}) task,
+) {
+  final file = File(task.filePath);
+  final setup = _makeSetupEncryption(task.hexKey, enableWal: false);
+  sqlite3.Database? probe;
+  try {
+    probe = sqlite3.sqlite3.open(file.path);
+    setup(probe);
+    return (quarantined: false, extendedResultCode: null);
+  } on sqlite3.SqliteException catch (e) {
+    if (e.resultCode != sqlite3.SqlError.SQLITE_NOTADB) {
+      rethrow;
+    }
+    probe?.close();
+    probe = null;
+    quarantineCorruptDatabase(file);
+    return (quarantined: true, extendedResultCode: e.extendedResultCode);
+  } finally {
+    probe?.close();
+  }
 }
 
 /// Eagerly probe [file] so a corrupt/wrong-key header (recoverable by moving
@@ -1854,10 +1971,18 @@ void quarantineCorruptDatabase(File file) {
   }
 }
 
-void Function(sqlite3.Database) _makeSetupEncryption(String hexKey) {
+void Function(sqlite3.Database) _makeSetupEncryption(
+  String hexKey, {
+  bool enableWal = false,
+}) {
   return (sqlite3.Database db) {
     db.execute("PRAGMA cipher = 'chacha20';");
     db.execute("PRAGMA hexkey = '$hexKey';");
     db.execute('SELECT count(*) FROM sqlite_master;');
+    if (enableWal) {
+      db.execute('PRAGMA journal_mode = WAL;');
+      db.execute('PRAGMA synchronous = NORMAL;');
+      db.execute('PRAGMA busy_timeout = 5000;');
+    }
   };
 }

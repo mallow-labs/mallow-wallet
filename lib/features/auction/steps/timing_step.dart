@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
-import 'package:timezone/timezone.dart' as tz;
+
+import '../../../core/utils/local_timezone.dart';
 
 import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/widgets/mallow_cupertino_picker_sheet.dart';
@@ -184,10 +185,7 @@ class _DateTimeRow extends StatelessWidget {
           ],
         ),
         const SizedBox(height: MallowTheme.spacingMd),
-        Text(
-          'Timezone: ${tz.local.name}',
-          style: MallowTheme.uiCaption.copyWith(color: colors.textSecondary),
-        ),
+        _TimezoneCaption(color: colors.textSecondary),
       ],
     );
   }
@@ -360,4 +358,36 @@ class _CustomDurationRowState extends State<_CustomDurationRow> {
 String _formatPresetDuration(int seconds) {
   final hours = seconds ~/ 3600;
   return '$hours hours';
+}
+
+class _TimezoneCaption extends StatefulWidget {
+  const _TimezoneCaption({required this.color});
+
+  final Color color;
+
+  @override
+  State<_TimezoneCaption> createState() => _TimezoneCaptionState();
+}
+
+class _TimezoneCaptionState extends State<_TimezoneCaption> {
+  String _zone = LocalTimezone.cachedName ?? 'UTC';
+
+  @override
+  void initState() {
+    super.initState();
+    if (LocalTimezone.cachedName == null) {
+      LocalTimezone.resolveOrUtc().then((resolved) {
+        if (!mounted || resolved == _zone) return;
+        setState(() => _zone = resolved);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      'Timezone: $_zone',
+      style: MallowTheme.uiCaption.copyWith(color: widget.color),
+    );
+  }
 }

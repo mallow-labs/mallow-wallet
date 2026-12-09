@@ -922,22 +922,24 @@ class PortfolioBloc extends Bloc<PortfolioEvent, PortfolioState>
       );
     }
 
-    final artworkViewMode = await loadArtworkViewMode();
-    if (isClosed || loadGen != _loadGen) return;
-    final groupViewMode = await loadGroupViewMode();
+    // Read persisted view modes and this session's cached snapshot in parallel.
+    final initialReads = await Future.wait<Object?>([
+      loadArtworkViewMode(),
+      loadGroupViewMode(),
+      () async {
+        try {
+          return await _repository.getCachedSnapshot();
+        } catch (e) {
+          debugPrint('[PortfolioBloc] Portfolio cache read failed: $e');
+          return null;
+        }
+      }(),
+    ]);
     if (isClosed || loadGen != _loadGen) return;
 
-    // 1. Serve this session's cached snapshot immediately for an instant
-    //    paint; fall back to the skeleton only when no cache exists yet.
-    //    Cache failures are non-fatal — skip straight to the fresh fetch.
-    //    Curations aren't cached; they splice in when a curation fetch lands.
-    PortfolioSnapshot? cached;
-    try {
-      cached = await _repository.getCachedSnapshot();
-    } catch (e) {
-      debugPrint('[PortfolioBloc] Portfolio cache read failed: $e');
-    }
-    if (isClosed || loadGen != _loadGen) return;
+    final artworkViewMode = initialReads[0] as ArtworkViewMode;
+    final groupViewMode = initialReads[1] as PortfolioViewMode;
+    final cached = initialReads[2] as PortfolioSnapshot?;
 
     if (cached != null) {
       _allArtworks = cached.artworks.artworks;

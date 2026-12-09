@@ -427,6 +427,11 @@ class _ActivityListItemState extends State<ActivityListItem> {
           editionNumber: transferData.nftEditionNumber,
         );
       }
+      // A burn or an edit has no second party to name.
+      if (activity.type == api.ActivityType.burn ||
+          activity.type == api.ActivityType.edit) {
+        return tokenDisplaySymbol(transferData.token);
+      }
       final cp = transferData.counterparty;
       final name = formatUsernameOrAddress(
         username: cp.username,

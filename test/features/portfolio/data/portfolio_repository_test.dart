@@ -797,6 +797,7 @@ void main() {
         final req = captured[1] as api.PortfolioGroupsRequest;
         expect(req.groupBy, api.PortfolioGroupsRequestGroupBy.collection);
         expect(req.owners, [owner]);
+        expect(req.pageSize, 40);
 
         expect(result.total, 1);
         expect(result.nextPage, 1);

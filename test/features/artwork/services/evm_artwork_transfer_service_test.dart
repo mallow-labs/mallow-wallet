@@ -122,6 +122,8 @@ void main() {
       ),
     );
     when(rpc.chainId).thenReturn(1);
+    // No gas-market fetch is active, so the fee comes from getFeeData.
+    when(rpc.activeSuggestedGasFees).thenReturn(null);
     when(
       rpc.estimateGas(
         from: anyNamed('from'),
@@ -231,6 +233,50 @@ void main() {
 
       expect(prepare721, throwsA(isA<EvmTransferBlockedException>()));
     });
+  });
+
+  // With a gas-market fetch active the review takes its fee from that
+  // response instead of asking the node. The parser reads a malformed body
+  // as zeros, and a review must not show a transfer that costs nothing.
+  group('fee from an active gas-market fetch', () {
+    setUp(() {
+      stubBackend(
+        _hex(_erc721Calldata(_owner, _recipient, BigInt.parse(_tokenId))),
+      );
+      stubSimulation([transferOut()]);
+    });
+
+    test('a response with no fee in it falls back to the node', () async {
+      when(
+        rpc.activeSuggestedGasFees,
+      ).thenAnswer((_) async => <String, dynamic>{'unexpected': 'shape'});
+
+      final prepared = await prepare721();
+
+      expect(prepared.feeWei, BigInt.from(11) * BigInt.from(72000));
+      expect(prepared.maxFeePerGas, greaterThan(BigInt.zero));
+      verify(rpc.getFeeData()).called(1);
+    });
+
+    test(
+      'a usable response prices the review without asking the node',
+      () async {
+        when(rpc.activeSuggestedGasFees).thenAnswer(
+          (_) async => <String, dynamic>{
+            'medium': {
+              'suggestedMaxPriorityFeePerGas': '2',
+              'suggestedMaxFeePerGas': '24',
+            },
+            'estimatedBaseFee': '11',
+          },
+        );
+
+        final prepared = await prepare721();
+
+        expect(prepared.maxFeePerGas, EthGasMarket.gweiToWei(24));
+        verifyNever(rpc.getFeeData());
+      },
+    );
   });
 
   group('simulation gate', () {

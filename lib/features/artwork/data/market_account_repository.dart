@@ -39,7 +39,7 @@ typedef MarketAccountRead = ({
 });
 
 /// Derives the canonical `Listing` / `AuctionConfig` PDAs from a mint and
-/// reads them straight off the chain via `GET /v2/accounts/...`. Used by
+/// reads them straight off the chain via `GET /v3/accounts/...`. Used by
 /// [ArtworkBloc] to reconcile artwork listing/auction state against the chain
 /// independently of the `/byMint` indexer — so a listing or auction the
 /// indexer missed (or still shows after a cancel) is surfaced/cleared from
@@ -195,7 +195,7 @@ class MarketAccountRepository {
         viewSlot: null,
       );
     } on DioException catch (e) {
-      if (e.response?.statusCode == 404) {
+      if (isAccountNotFoundResponse(e.response)) {
         // Legacy backend AccountNotFound — absent, but with no view slot to
         // order it, so callers treat it as unordered absence.
         return (
@@ -220,4 +220,25 @@ class MarketAccountRepository {
       return (status: OnChainReadStatus.unknown, account: null, viewSlot: null);
     }
   }
+}
+
+/// Whether [response] is the backend's own "account not found" answer: a 404
+/// whose body is its error envelope `{"error": {"message": "account not
+/// found"}}`, which is how an older backend said an account does not exist.
+///
+/// Any other 404 is not evidence of absence. An empty body, a proxy's page or
+/// a route the deployed backend does not have yet all 404 too, and so does
+/// the current backend for an account that exists but is not the type asked
+/// for; reading those as "absent" would clear a real listing off screen. They
+/// leave existence undetermined.
+@visibleForTesting
+bool isAccountNotFoundResponse(Response<dynamic>? response) {
+  if (response?.statusCode != 404) return false;
+  final body = response?.data;
+  if (body is! Map) return false;
+  final error = body['error'];
+  if (error is! Map) return false;
+  final message = error['message'];
+  return message is String &&
+      message.trim().toLowerCase() == 'account not found';
 }

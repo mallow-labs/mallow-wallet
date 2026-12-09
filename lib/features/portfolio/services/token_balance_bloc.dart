@@ -6,6 +6,7 @@ import 'package:injectable/injectable.dart';
 
 import '../../../core/crypto/wallet_manager.dart';
 import '../../../core/data/address_scope_key.dart';
+import '../../../core/data/cache_freshness.dart';
 import '../../../core/result/result.dart';
 import '../../../core/services/active_networks.dart';
 import '../../../core/services/wallet_change_listening.dart';
@@ -89,6 +90,13 @@ class TokenBalanceBloc extends Bloc<TokenBalanceEvent, TokenBalanceState>
         return;
       }
       if (isClosed || !addresses.contains(address)) return;
+      // Solana optimistic/confirmed updates need an authoritative refetch to
+      // pick up new mints or exact indexer state; Ethereum/Tezos callers
+      // already refreshed their cache before signalling, so a cache-only
+      // reload avoids redundant multi-chain refetches.
+      if (Chain.fromAddress(address) == Chain.solana) {
+        _forceNextLoad = true;
+      }
       add(const TokenBalanceEvent.load());
     });
 
@@ -113,14 +121,25 @@ class TokenBalanceBloc extends Bloc<TokenBalanceEvent, TokenBalanceState>
   @override
   final WalletManager walletManager;
 
-  /// When true (set only by the TabNavigator-scoped instance that drives the
-  /// header + tokens tab), token balances aggregate across every Solana wallet
-  /// in the session — a Profile's linked wallets, or an Account's standard and
-  /// legacy-path wallets — so the portfolio total matches the drawer's
-  /// per-account / per-profile aggregate. Per-signer instances (swap,
-  /// send, mint, …) leave this false so spendable balances stay scoped to the
-  /// active signing wallet.
+  /// When true (set by the TabNavigator-scoped instance that drives the header
+  /// + tokens tab, and by `showSendSheet` when it spins up its own picker
+  /// bloc), token balances aggregate across every Solana wallet in the session
+  /// — a Profile's linked wallets, or an Account's multiple wallets (e.g.
+  /// Ledger accounts or standard + legacy-path seed wallets) — so the totals
+  /// match the drawer's per-account / per-profile aggregate. Per-signer
+  /// instances (swap, mint, staking, …) leave this false so spendable balances
+  /// stay scoped to the active signing wallet.
   bool aggregateAcrossSession = false;
+
+  /// When true (set by Solana-only sheets such as Swap, Mint, Listing, Offers),
+  /// skips the Ethereum and Tezos fan-outs so opening a Solana-only flow never
+  /// triggers unnecessary `/v2/evm/balances` or `/v2/tezos/balances` calls.
+  bool solanaOnly = false;
+
+  /// Set when a Solana post-transaction invalidation arrives so the next
+  /// `load()` performs an authoritative refetch even though the optimistic
+  /// delta just stamped the cache as fresh.
+  bool _forceNextLoad = false;
 
   @override
   Future<void> close() async {
@@ -138,6 +157,10 @@ class TokenBalanceBloc extends Bloc<TokenBalanceEvent, TokenBalanceState>
   /// drops its emissions if a newer run has started — otherwise the stale
   /// fetch would emit the previous wallet's value over the new one.
   int _loadGeneration = 0;
+
+  /// Network fetches started by a load or a refresh that have not answered
+  /// yet. See the fresh-cache arm of [_onLoad].
+  int _fetchesInFlight = 0;
 
   Future<void> _onLoad(
     TokenBalanceLoad event,
@@ -159,12 +182,53 @@ class TokenBalanceBloc extends Bloc<TokenBalanceEvent, TokenBalanceState>
     final scope = addressScopeKey(addresses);
 
     final cacheResult = await Result.guard(() async {
-      final cachedTokens = await _cachedBalances(addresses);
-      final cacheTime = await _cacheTimestamp(addresses);
-      return (cachedTokens, cacheTime);
+      final results = await Future.wait<Object?>([
+        _cachedBalances(addresses),
+        _cacheTimestamp(addresses),
+        _isScopeFresh(addresses),
+      ]);
+      return (
+        results[0] as List<TokenBalance>,
+        results[1] as DateTime?,
+        results[2] as bool,
+      );
     });
     if (gen != _loadGeneration) return;
+    // Taken only here, by a load that is still the current one and goes
+    // straight on to act on it. A load that a newer one has already
+    // superseded returned on the line above; had it taken the flag first, the
+    // refetch it stood for would have been dropped with it.
+    final forceRefresh = _forceNextLoad;
+    _forceNextLoad = false;
     switch (cacheResult) {
+      case ResultSuccess(:final value)
+          when !forceRefresh && value.$3 && _fetchesInFlight == 0:
+        // Every address in scope has a fresh cache (including empty wallets
+        // that were fetched within the TTL): emit directly and skip the
+        // network round-trip. Pull-to-refresh (`TokenBalanceEvent.refresh`)
+        // and Solana post-tx invalidations still bypass this path.
+        //
+        // Not while a fetch is still running, though. This load has just
+        // superseded the run that started it, so that run's result will be
+        // dropped when it arrives; settling on the cached rows here would
+        // leave them on screen with nothing left to replace them. Falling
+        // through shows the cached rows as refreshing and waits for the same
+        // fetch instead.
+        final cachedTokens = value.$1;
+        final cachedTotalValue = _repository.calculateTotalValue(cachedTokens);
+        final cachedChange = _repository.calculatePortfolioChange(cachedTokens);
+        emit(
+          TokenBalanceState.loaded(
+            tokens: cachedTokens,
+            totalUsdValue: cachedTotalValue,
+            isRefreshing: false,
+            lastUpdated: value.$2 ?? DateTime.now(),
+            address: scope,
+            totalChange24h: cachedChange.dollarChange,
+            totalChangePercent24h: cachedChange.percentChange,
+          ),
+        );
+        return;
       case ResultSuccess(:final value) when value.$1.isNotEmpty:
         final cachedTokens = value.$1;
         final cachedTotalValue = _repository.calculateTotalValue(cachedTokens);
@@ -234,7 +298,10 @@ class TokenBalanceBloc extends Bloc<TokenBalanceEvent, TokenBalanceState>
     required int gen,
     bool isRefresh = false,
   }) async {
-    final result = await Result.guard(() => _fetchAndCacheBalances(addresses));
+    _fetchesInFlight++;
+    final result = await Result.guard(
+      () => _fetchAndCacheBalances(addresses),
+    ).whenComplete(() => _fetchesInFlight--);
     if (gen != _loadGeneration) return;
     switch (result) {
       case ResultSuccess(:final value):
@@ -317,22 +384,61 @@ class TokenBalanceBloc extends Bloc<TokenBalanceEvent, TokenBalanceState>
   /// cache merged by (chain, mint) — plus the active session's cached Ethereum
   /// balances appended so the multi-chain portfolio paints instantly.
   Future<List<TokenBalance>> _cachedBalances(List<String> addresses) async {
-    final solana = addresses.length == 1
-        ? await _repository.getCachedBalances(addresses.first)
-        : SessionPortfolioAggregator.mergeTokenBalances(
-            await Future.wait(addresses.map(_repository.getCachedBalances)),
-          );
-    // Ethereum and Tezos hit independent backends — fetch them concurrently.
-    final other = await Future.wait([
+    Future<List<TokenBalance>> cachedSolana() async {
+      if (addresses.isEmpty) return const [];
+      return addresses.length == 1
+          ? await _repository.getCachedBalances(addresses.first)
+          : SessionPortfolioAggregator.mergeTokenBalances(
+              await Future.wait(addresses.map(_repository.getCachedBalances)),
+            );
+    }
+
+    // Solana, Ethereum, and Tezos caches are independent — read concurrently.
+    final results = await Future.wait([
+      cachedSolana(),
       _cachedEthereumTokens(),
       _cachedTezosTokens(),
     ]);
-    return [...solana, ...other[0], ...other[1]];
+    return [...results[0], ...results[1], ...results[2]];
+  }
+
+  /// True when every resolved wallet across active chains has a fresh cache
+  /// timestamp within [TokenRepository.staleTtl]. Empty scopes return false so
+  /// they still go through normal empty handling.
+  Future<bool> _isScopeFresh(List<String> solAddresses) async {
+    final ethAddresses = await _resolveEthereumAddresses();
+    final tezAddresses = await _resolveTezosAddresses();
+    if (solAddresses.isEmpty && ethAddresses.isEmpty && tezAddresses.isEmpty) {
+      return false;
+    }
+    final checks = await Future.wait<bool>([
+      for (final a in solAddresses)
+        _repository
+            .getCacheTimestamp(a)
+            .then(
+              (ts) => !CacheFreshness.isStale(ts, TokenRepository.staleTtl),
+            ),
+      for (final a in ethAddresses)
+        _ethTokens
+            .getCacheTimestamp(a)
+            .then(
+              (ts) =>
+                  !CacheFreshness.isStale(ts, EthereumTokenService.staleTtl),
+            ),
+      for (final a in tezAddresses)
+        _tezTokens
+            .getCacheTimestamp(a)
+            .then(
+              (ts) => !CacheFreshness.isStale(ts, TezosTokenService.staleTtl),
+            ),
+    ]);
+    return checks.every((fresh) => fresh);
   }
 
   /// Cache timestamp for the view — the wallet's own, or the oldest across the
   /// aggregated set (so "updated Xs ago" reflects the stalest wallet).
   Future<DateTime?> _cacheTimestamp(List<String> addresses) async {
+    if (addresses.isEmpty) return null;
     if (addresses.length == 1) {
       return _repository.getCacheTimestamp(addresses.first);
     }
@@ -351,12 +457,13 @@ class TokenBalanceBloc extends Bloc<TokenBalanceEvent, TokenBalanceState>
   Future<List<TokenBalance>> _fetchAndCacheBalances(
     List<String> addresses,
   ) async {
-    final List<TokenBalance> solana;
-    if (addresses.length == 1) {
-      final tokens = await _repository.getTokenBalances(addresses.first);
-      await _repository.cacheBalances(addresses.first, tokens);
-      solana = tokens;
-    } else {
+    Future<List<TokenBalance>> fetchSolana() async {
+      if (addresses.isEmpty) return const [];
+      if (addresses.length == 1) {
+        final tokens = await _repository.getTokenBalances(addresses.first);
+        await _repository.cacheBalances(addresses.first, tokens);
+        return tokens;
+      }
       final lists = await Future.wait(
         addresses.map((address) async {
           final tokens = await _repository.getTokenBalances(address);
@@ -364,14 +471,18 @@ class TokenBalanceBloc extends Bloc<TokenBalanceEvent, TokenBalanceState>
           return tokens;
         }),
       );
-      solana = SessionPortfolioAggregator.mergeTokenBalances(lists);
+      return SessionPortfolioAggregator.mergeTokenBalances(lists);
     }
-    // Ethereum and Tezos hit independent backends — fetch them concurrently.
-    final other = await Future.wait([
+
+    // Solana, Ethereum, and Tezos hit independent backends — fetch all three
+    // chains concurrently so total latency is max(SOL, ETH, XTZ) instead of
+    // SOL + max(ETH, XTZ).
+    final results = await Future.wait([
+      fetchSolana(),
       _fetchEthereumTokens(),
       _fetchTezosTokens(),
     ]);
-    return [...solana, ...other[0], ...other[1]];
+    return [...results[0], ...results[1], ...results[2]];
   }
 
   // ---------------------------------------------------------------------------
@@ -383,10 +494,13 @@ class TokenBalanceBloc extends Bloc<TokenBalanceEvent, TokenBalanceState>
   /// view-only ones**, so a profile-linked wallet the device doesn't hold still
   /// reports its balance; a per-signer instance returns just the active ETH
   /// address (empty when the session holds no Ethereum wallet).
-  Future<List<String>> _resolveEthereumAddresses() => _resolveChainAddresses(
-    Chain.ethereum,
-    _aggregator.sessionEthereumAddresses(),
-  );
+  Future<List<String>> _resolveEthereumAddresses() async {
+    if (solanaOnly) return const [];
+    return _resolveChainAddresses(
+      Chain.ethereum,
+      _aggregator.sessionEthereumAddresses(),
+    );
+  }
 
   /// Live Ethereum balances for the session, merged across wallets. A failing
   /// chain degrades to an empty list so it can never sink the Solana portfolio.
@@ -420,8 +534,13 @@ class TokenBalanceBloc extends Bloc<TokenBalanceEvent, TokenBalanceState>
 
   /// Tezos addresses parallel to the resolved Solana scope. Same rules as
   /// [_resolveEthereumAddresses].
-  Future<List<String>> _resolveTezosAddresses() =>
-      _resolveChainAddresses(Chain.tezos, _aggregator.sessionTezosAddresses());
+  Future<List<String>> _resolveTezosAddresses() async {
+    if (solanaOnly) return const [];
+    return _resolveChainAddresses(
+      Chain.tezos,
+      _aggregator.sessionTezosAddresses(),
+    );
+  }
 
   /// The addresses whose [chain] balances this instance should read, never
   /// leaving the session — [resolveChainScope], which [TokenDetailBloc] shares

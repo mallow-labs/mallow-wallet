@@ -27,7 +27,7 @@ const _logTag = 'EvmArtworkTransfer';
 
 /// Client-side orchestrator for ERC-721 / ERC-1155 artwork transfers.
 ///
-/// The backend (`/v2/tx/assets/transfer`, EVM branch) builds the
+/// The backend (`/v3/tx/assets/transfer`, EVM branch) builds the
 /// `safeTransferFrom` calldata; this service fills nonce + EIP-1559 fees, runs
 /// the two-part safety gate, signs on-device, and broadcasts:
 ///
@@ -189,7 +189,17 @@ class EvmArtworkTransferService {
         data: data,
       ),
     );
-    final feeFuture = _trace('fee data', _rpc.getFeeData);
+    final activeMarket = _rpc.activeSuggestedGasFees;
+    final feeFuture = activeMarket != null
+        ? activeMarket.then<EthFeeData>((raw) async {
+            // Null for a response with no usable fee, which the parser would
+            // otherwise hand back as a fee of zero for the review to show.
+            final fromMarket = raw == null
+                ? null
+                : EthGasMarket.feeDataFromSuggestedGasFees(raw);
+            return fromMarket ?? await _trace('fee data', _rpc.getFeeData);
+          })
+        : _trace('fee data', _rpc.getFeeData);
     final simFuture = _trace(
       'asset-change simulation',
       () => _rpc.simulateAssetChanges(

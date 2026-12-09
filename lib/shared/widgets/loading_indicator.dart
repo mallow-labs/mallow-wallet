@@ -59,25 +59,38 @@ class _MallowLoaderState extends State<MallowLoader>
     super.dispose();
   }
 
+  Color? _cachedColor;
+  LottieDelegates? _cachedDelegates;
+
+  LottieDelegates _delegatesFor(Color color) {
+    if (_cachedColor == color && _cachedDelegates != null) {
+      return _cachedDelegates!;
+    }
+    _cachedColor = color;
+    return _cachedDelegates = LottieDelegates(
+      values: [
+        for (final layer in const [
+          ['petal-top-right', 'petal', 'fill'],
+          ['dot-bottom-right', 'dot', 'fill'],
+          ['body-center', 'body', 'fill'],
+          ['wedge-bottom-left', 'wedge', 'fill'],
+        ])
+          ValueDelegate.color(layer, value: color),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final color = widget.color ?? context.mallowColors.accent;
-    return Lottie.asset(
-      'assets/animations/mallow_loader.json',
-      controller: _controller,
-      width: widget.size,
-      height: widget.size,
-      fit: BoxFit.contain,
-      delegates: LottieDelegates(
-        values: [
-          for (final layer in const [
-            ['petal-top-right', 'petal', 'fill'],
-            ['dot-bottom-right', 'dot', 'fill'],
-            ['body-center', 'body', 'fill'],
-            ['wedge-bottom-left', 'wedge', 'fill'],
-          ])
-            ValueDelegate.color(layer, value: color),
-        ],
+    return RepaintBoundary(
+      child: Lottie.asset(
+        'assets/animations/mallow_loader.json',
+        controller: _controller,
+        width: widget.size,
+        height: widget.size,
+        fit: BoxFit.contain,
+        delegates: _delegatesFor(color),
       ),
     );
   }
@@ -253,6 +266,7 @@ class ImageShimmerGrid extends StatefulWidget {
     this.height,
     this.singleRow = false,
     this.borderRadius,
+    this.brightness,
   });
 
   final double? width;
@@ -266,6 +280,10 @@ class ImageShimmerGrid extends StatefulWidget {
   /// Rounds the painted area. The image grid is normally clipped by a parent
   /// `ClipRRect`; text placeholders round themselves via this.
   final BorderRadius? borderRadius;
+
+  /// Overrides the ambient theme brightness for surfaces with fixed card
+  /// palettes (such as theme-independent story cards).
+  final Brightness? brightness;
 
   @override
   State<ImageShimmerGrid> createState() => _ImageShimmerGridState();
@@ -303,48 +321,75 @@ const _imageShimmerShadesDark = <Color>[
   Color(0xFF323232),
 ];
 
-class _ImageShimmerGridState extends State<ImageShimmerGrid>
-    with SingleTickerProviderStateMixin {
-  late final Ticker _ticker;
+// Hard cap for single-row text shimmers so thin wide bars don't draw dozens
+// of tiny squares per frame.
+const _imageShimmerMaxSingleRowCols = 16;
+
+/// Single shared clock driving every live [ImageShimmerGrid] on screen via
+/// [CustomPainter]'s `repaint` listenable — zero per-tile `Ticker`s and zero
+/// per-frame `setState` widget rebuilds. Starts on the first active listener
+/// and stops automatically when the last listener detaches (and under
+/// `TickerMode(enabled: false)`).
+class _SharedShimmerClock extends ChangeNotifier {
+  _SharedShimmerClock._();
+
+  static final _SharedShimmerClock instance = _SharedShimmerClock._();
+
+  Ticker? _ticker;
   int _nowMs = 0;
 
+  int get nowMs => _nowMs;
+
   @override
-  void initState() {
-    super.initState();
-    _ticker = createTicker((elapsed) {
-      setState(() {
-        _nowMs = elapsed.inMilliseconds;
-      });
-    })..start();
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    if (_ticker == null && hasListeners) {
+      _ticker = Ticker(_onTick)..start();
+    }
   }
 
   @override
-  void dispose() {
-    _ticker.dispose();
-    super.dispose();
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      _ticker?.dispose();
+      _ticker = null;
+    }
   }
 
+  void _onTick(Duration elapsed) {
+    _nowMs = elapsed.inMilliseconds;
+    notifyListeners();
+  }
+}
+
+class _ImageShimmerGridState extends State<ImageShimmerGrid> {
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark =
+        (widget.brightness ?? Theme.of(context).brightness) == Brightness.dark;
     final palette = isDark ? _imageShimmerShadesDark : _imageShimmerShadesLight;
-    return CustomPaint(
-      painter: _ShimmerGridPainter(
-        _nowMs,
-        palette,
-        singleRow: widget.singleRow,
-        borderRadius: widget.borderRadius,
-      ),
-      // Match the old Container(width, height, color) sizing semantics:
-      // tight to width/height when given, otherwise expand to fill bounded
-      // parent constraints and collapse to 0×0 in unbounded parents.
-      child: SizedBox(
-        width: widget.width,
-        height: widget.height,
-        child: LimitedBox(
-          maxWidth: 0,
-          maxHeight: 0,
-          child: ConstrainedBox(constraints: const BoxConstraints.expand()),
+    final animate =
+        !context.reduceMotion && TickerMode.valuesOf(context).enabled;
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: _ShimmerGridPainter(
+          animate ? _SharedShimmerClock.instance : null,
+          palette,
+          singleRow: widget.singleRow,
+          borderRadius: widget.borderRadius,
+        ),
+        // Match the old Container(width, height, color) sizing semantics:
+        // tight to width/height when given, otherwise expand to fill bounded
+        // parent constraints and collapse to 0×0 in unbounded parents.
+        child: SizedBox(
+          width: widget.width,
+          height: widget.height,
+          child: const LimitedBox(
+            maxWidth: 0,
+            maxHeight: 0,
+            child: SizedBox.expand(),
+          ),
         ),
       ),
     );
@@ -353,13 +398,13 @@ class _ImageShimmerGridState extends State<ImageShimmerGrid>
 
 class _ShimmerGridPainter extends CustomPainter {
   _ShimmerGridPainter(
-    this.nowMs,
+    this.clock,
     this.palette, {
     this.singleRow = false,
     this.borderRadius,
-  });
+  }) : super(repaint: clock);
 
-  final int nowMs;
+  final _SharedShimmerClock? clock;
   final List<Color> palette;
   final bool singleRow;
   final BorderRadius? borderRadius;
@@ -368,12 +413,15 @@ class _ShimmerGridPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
 
-    // Single-row text placeholders: cells are squares as tall as the row, so
-    // the column count follows the width. The full grid sizes cells by image
-    // size and caps the count per axis.
+    // Single-row text placeholders: cells are squares as tall as the row (with
+    // a column cap so thin wide bars stay lightweight). The full grid sizes
+    // cells by image size and caps the count per axis.
     final double cellSize;
     if (singleRow) {
-      cellSize = size.height;
+      cellSize = math.max(
+        size.height,
+        size.width / _imageShimmerMaxSingleRowCols,
+      );
     } else {
       final nominalCellSize = size.shortestSide < _imageShimmerSmallThresholdPx
           ? _imageShimmerCellSizeSmall
@@ -394,6 +442,7 @@ class _ShimmerGridPainter extends CustomPainter {
     }
     final cols = (size.width / cellSize).ceil();
     final rows = singleRow ? 1 : (size.height / cellSize).ceil();
+    final nowMs = clock?.nowMs ?? 0;
 
     // Wave origin: bottom-left cell. That cell leads the cycle and the
     // wavefronts sweep outward toward the top-right (left→right for a row).
@@ -406,7 +455,7 @@ class _ShimmerGridPainter extends CustomPainter {
         final dx = col - originCol;
         final dy = row - originRow;
         final distance = math.sqrt(dx * dx + dy * dy);
-        paint.color = _colorAtDistance(distance);
+        paint.color = _colorAtDistance(nowMs, distance);
         canvas.drawRect(
           Rect.fromLTWH(col * cellSize, row * cellSize, cellSize, cellSize),
           paint,
@@ -415,7 +464,7 @@ class _ShimmerGridPainter extends CustomPainter {
     }
   }
 
-  Color _colorAtDistance(double distance) {
+  Color _colorAtDistance(int nowMs, double distance) {
     final phaseMs = nowMs - distance * _imageShimmerWaveDelayMsPerUnit;
     final cyclePhase = phaseMs / _imageShimmerCycleMs;
     // Smooth oscillation in [0, 1] driven by sine — no discontinuities.
@@ -428,7 +477,7 @@ class _ShimmerGridPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ShimmerGridPainter oldDelegate) =>
-      oldDelegate.nowMs != nowMs ||
+      oldDelegate.clock != clock ||
       oldDelegate.palette != palette ||
       oldDelegate.singleRow != singleRow ||
       oldDelegate.borderRadius != borderRadius;

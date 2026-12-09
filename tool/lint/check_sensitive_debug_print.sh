@@ -41,6 +41,9 @@ PATHS=(
   # Parses and pairs WalletConnect links, whose symKey lets whoever holds the
   # link answer the website's connection request in the wallet's place.
   "lib/features/walletconnect"
+  # Holds the encryption key of every connection another app made by link,
+  # and decrypts the requests those apps send.
+  "lib/features/signing_links"
 )
 
 # Preflight: every guarded path must exist.

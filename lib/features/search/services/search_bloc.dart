@@ -275,9 +275,9 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
     },
   );
 
-  /// The non-artwork drilldown rows, minus reported ones. Only an exhibition
-  /// row carries an identifier (its slug, in [FilterResultItem.mintAccount]);
-  /// the curation rows are filtered in the repository, where their owner is.
+  /// The non-artwork drilldown rows, minus blocked and reported ones. An
+  /// exhibition row is matched by its slug (in [FilterResultItem.mintAccount]),
+  /// a curation row by its id and its curator.
   ///
   /// Applied here and not in the repository because these lists read "is
   /// there more" off the page length, which must be the unfiltered one.
@@ -285,12 +285,20 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
     ModerationFilter moderation,
     SearchFilterType filterType,
     List<FilterResultItem> items,
-  ) => filterType != SearchFilterType.exhibitions
-      ? items
-      : moderation.visible(
-          items,
-          (item) => moderation.hidesCuration(slug: item.mintAccount),
-        );
+  ) => switch (filterType) {
+    SearchFilterType.exhibitions => moderation.visible(
+      items,
+      (item) => moderation.hidesCuration(slug: item.mintAccount),
+    ),
+    SearchFilterType.curations => moderation.visible(
+      items,
+      (item) => moderation.hidesCuration(
+        id: item.curationId,
+        owner: item.creatorAddress,
+      ),
+    ),
+    _ => items,
+  };
 
   /// [current] without what the viewer has blocked or reported since its
   /// pages were fetched. The same instance when nothing is hidden, or when
@@ -346,7 +354,11 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
       return;
     }
 
-    emit(const SearchState.loading());
+    // Keep previous loaded results visible during the debounce window when
+    // refining a query so each keystroke doesn't flash a full-screen skeleton.
+    if (state is! SearchLoaded) {
+      emit(const SearchState.loading());
+    }
 
     _debounceTimer = Timer(const Duration(milliseconds: 400), () {
       if (!isClosed) add(SearchEvent.execute(query));
@@ -524,9 +536,6 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
         !current.hasMore) {
       return;
     }
-
-    // Curations don't paginate
-    if (current.filterType == SearchFilterType.curations) return;
 
     emit(current.copyWith(isLoadingMore: true));
 

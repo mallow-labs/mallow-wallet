@@ -395,6 +395,16 @@ class OnChainCreator {
   final bool verified;
 }
 
+/// Core collections whose buyers are not shown the permanent-delegate warning
+/// on a buy-now listing: Collector Crypt's and Phygitals'. Both vault the
+/// physical card each asset stands for and hold permanent delegates so the
+/// card can be redeemed, which is the product the buyer is choosing, not a
+/// hidden risk. The webapp exempts the same two.
+const coreListingDelegateWarningExemptCollections = {
+  'CCryptUfeFSZ3Fgc9FLeKrhLVAP67FSqi1GuVoj9CRac',
+  'phygZDQZJZVHvJGYPGoKPYUtXw7mstSYtTtcuh8LJcC',
+};
+
 /// Computed on-chain permissions for an artwork.
 class ArtworkPermissions {
   const ArtworkPermissions({
@@ -408,6 +418,7 @@ class ArtworkPermissions {
     this.tokenStandard,
     this.onChainRoyaltyBps,
     this.hasCorePermanentDelegate = false,
+    this.coreListingDelegateWarningExempt = false,
   });
 
   final bool canTransfer;
@@ -461,6 +472,14 @@ class ArtworkPermissions {
   /// Core asset during an auction or listing and after the sale, so the bid and
   /// buy sheets warn about it. False when the read failed.
   final bool hasCorePermanentDelegate;
+
+  /// True when the Core asset belongs to a collection whose permanent
+  /// delegates exist for a reason a buyer already accepts by buying from it
+  /// ([coreListingDelegateWarningExemptCollections]: graded-card vaults, whose
+  /// delegates move a card out for physical redemption). Silences the buy
+  /// sheets' [hasCorePermanentDelegate] warning only; the bid sheet keeps it,
+  /// as the webapp does.
+  final bool coreListingDelegateWarningExempt;
 
   /// All-false permissions (fallback on error or view-only wallet).
   static const none = ArtworkPermissions(

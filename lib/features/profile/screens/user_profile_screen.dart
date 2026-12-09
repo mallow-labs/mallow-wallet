@@ -15,6 +15,7 @@ import '../../../core/services/wallet_repository.dart';
 import '../../../di.dart';
 import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/utils/chain.dart' show apiOwnerAddress;
+import '../../../shared/utils/profile_handle_link.dart';
 import '../../../shared/widgets/animated_tab_content.dart';
 import '../../../shared/widgets/app_snack_bar.dart';
 import '../../../shared/widgets/art_menu_tab.dart';
@@ -216,9 +217,11 @@ class _LoadedProfileState extends State<_LoadedProfile> {
   /// Where the in-flow filter/sort bar pins: below the safe area plus the
   /// [PinnedTopBar] that fades in with the floating overlay.
   double get _pinTop =>
-      MediaQuery.of(context).padding.top + PinnedTopBar.rowHeight;
+      MediaQuery.paddingOf(context).top + PinnedTopBar.rowHeight;
   final GlobalKey _pinHeaderBoxKey = GlobalKey();
-  double _topContentOpacity = 1;
+  final ValueNotifier<double> _topContentOpacity = ValueNotifier<double>(1);
+  late final Animation<double> _topContentOpacityAnimation =
+      Animation.fromValueListenable(_topContentOpacity);
 
   @override
   void initState() {
@@ -258,6 +261,7 @@ class _LoadedProfileState extends State<_LoadedProfile> {
   @override
   void dispose() {
     _scrollController.dispose();
+    _topContentOpacity.dispose();
     super.dispose();
   }
 
@@ -266,6 +270,13 @@ class _LoadedProfileState extends State<_LoadedProfile> {
     _updateTopFade();
 
     if (!isArtworkListTab(state.activeTab)) return;
+    final canLoadMore = switch (state.activeTab) {
+      ProfileTab.created => !state.isLoadingMore && state.hasMoreArtworks,
+      ProfileTab.owned => !state.isLoadingMoreOwned && state.hasMoreOwned,
+      ProfileTab.listed => !state.isLoadingMoreListed && state.hasMoreListed,
+      _ => false,
+    };
+    if (!canLoadMore) return;
     final position = _scrollController.position;
     if (position.pixels >=
         position.maxScrollExtent - position.viewportDimension) {
@@ -287,8 +298,8 @@ class _LoadedProfileState extends State<_LoadedProfile> {
     if (ro is! RenderBox || !ro.attached) return;
     final dy = ro.localToGlobal(Offset.zero).dy;
     final fade = ((dy - _pinTop) / _topFadeRange).clamp(0.0, 1.0);
-    if ((fade - _topContentOpacity).abs() > 0.005) {
-      setState(() => _topContentOpacity = fade);
+    if ((fade - _topContentOpacity.value).abs() > 0.005) {
+      _topContentOpacity.value = fade;
     }
   }
 
@@ -479,16 +490,17 @@ class _LoadedProfileState extends State<_LoadedProfile> {
     label: _profileLabel,
   );
 
-  /// Share a link to the viewed profile. Prefer the username link
-  /// (`/u/<username>`) when the profile has one, otherwise fall back to the
-  /// address link (`/a/<address>`) — mirroring mallow.art's canonical URLs.
+  /// Share a link to the viewed profile.
   Future<void> _shareProfile() async {
     final profile = state.profile;
-    final path = profile.username.isNotEmpty
-        ? AppRoutes.deepLinkProfileByUsernamePath(profile.username)
-        : AppRoutes.deepLinkProfilePath(profile.address);
-    final url = 'https://mallow.art$path';
-    await SharePlus.instance.share(ShareParams(uri: Uri.parse(url)));
+    await SharePlus.instance.share(
+      ShareParams(
+        uri: profileShareLink(
+          username: profile.username,
+          address: profile.address,
+        ),
+      ),
+    );
   }
 
   /// Filter tabs to show, in display order, based on which underlying data
@@ -611,149 +623,133 @@ class _LoadedProfileState extends State<_LoadedProfile> {
             controller: _scrollController,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
-              // 1. Full-width banner image
-              SliverOpacity(
-                opacity: _topContentOpacity,
-                sliver: ProfileBanner(
-                  bannerUrl: profile.bannerUrl,
-                  onBack: () => context.pop(),
-                ),
-              ),
+              SliverFadeTransition(
+                opacity: _topContentOpacityAnimation,
+                sliver: SliverMainAxisGroup(
+                  slivers: [
+                    // 1. Full-width banner image
+                    ProfileBanner(
+                      bannerUrl: profile.bannerUrl,
+                      onBack: () => context.pop(),
+                    ),
 
-              // 2. Avatar + name + handle + follow + 3-dot
-              SliverOpacity(
-                opacity: _topContentOpacity,
-                sliver: ProfileHeader(
-                  avatarUrl: profile.avatarUrl,
-                  avatarSeed: avatarSeedOf(
-                    address: profile.address,
-                    username: profile.username,
-                  ),
-                  // The display name reads as the user's real name and goes
-                  // up top; the @handle below carries the actual username,
-                  // so we never need to surface the same string in both rows.
-                  username: (profile.displayName?.isNotEmpty ?? false)
-                      ? profile.displayName!
-                      : profile.username.isNotEmpty
-                      ? profile.username
-                      : truncateAddress(profile.address),
-                  handle: profile.handle.isNotEmpty ? profile.handle : null,
-                  role: profile.role,
-                  roles: profile.roles,
-                  isVerified: profile.isVerified,
-                  isFollowing: state.isFollowing,
-                  onFollowTap: () async {
-                    // Following is a social action — gated behind a Profile.
-                    // In Account mode this prompts switch/create.
-                    if (!await requireProfile(context)) return;
-                    if (!context.mounted) return;
-                    final wallet = await sl<WalletRepository>()
-                        .getActiveWallet();
-                    if (!context.mounted) return;
-                    if (wallet != null && !wallet.canSign) {
-                      await showViewOnlyPrompt(context);
-                      return;
-                    }
-                    context.read<UserProfileBloc>().add(
-                      const UserProfileEvent.toggleFollow(),
-                    );
-                  },
-                  // The menu is no longer own-profile-only: Report / Block
-                  // live behind it on other people's profiles, and an
-                  // affordance a reviewer can't find is a rejection.
-                  onMenuTap: _showOptionsSheet,
-                  showFollowButton: !_isOwnProfile,
-                ),
-              ),
-
-              // 3. About | Stats | Wallets tab bar
-              SliverOpacity(
-                opacity: _topContentOpacity,
-                sliver: ProfileTabBar(
-                  tabs: _sectionLabels,
-                  selectedIndex: _activeSection,
-                  onTabSelected: (i) => setState(() => _activeSection = i),
-                ),
-              ),
-
-              // 4. Section content — only the slot directly under the tab
-              //    bar swaps between About / Stats / Wallets. Cast pill and
-              //    everything below stay visible across tabs, mirroring the
-              //    History/Offers fade in [ArtworkDetailScreen]. Height
-              //    animates between tabs so the elements below glide rather
-              //    than snap.
-              SliverOpacity(
-                opacity: _topContentOpacity,
-                sliver: SliverToBoxAdapter(
-                  child: AnimatedTabContent(
-                    activeIndex: _activeSection,
-                    builder: (_, idx) => _sectionContent(idx),
-                  ),
-                ),
-              ),
-
-              // "You own" card — only show once youOwnArtworks has loaded
-              if (state.youOwnArtworks != null &&
-                  profile.ownedArtworkCount > 0) ...[
-                SliverOpacity(
-                  opacity: _topContentOpacity,
-                  sliver: const SliverToBoxAdapter(child: SizedBox(height: 8)),
-                ),
-                SliverOpacity(
-                  opacity: _topContentOpacity,
-                  sliver: ProfileYouOwnBanner(
-                    count: profile.ownedArtworkCount,
-                    thumbnailUrls: profile.ownedArtworkThumbnailUrls,
-                    onTap: () {
-                      final name = (profile.displayName?.isNotEmpty ?? false)
+                    // 2. Avatar + name + handle + follow + 3-dot
+                    ProfileHeader(
+                      avatarUrl: profile.avatarUrl,
+                      avatarSeed: avatarSeedOf(
+                        address: profile.address,
+                        username: profile.username,
+                      ),
+                      // The display name reads as the user's real name and goes
+                      // up top; the @handle below carries the actual username,
+                      // so we never need to surface the same string in both rows.
+                      username: (profile.displayName?.isNotEmpty ?? false)
                           ? profile.displayName!
                           : profile.username.isNotEmpty
                           ? profile.username
-                          : truncateAddress(profile.address);
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => PortfolioGroupScreen(
-                            group: ArtGroup(
-                              id: 'artist:${profile.address}',
-                              type: ArtGroupType.artist,
-                              name: name,
-                              thumbnailUrl: profile.avatarUrl,
-                              artworkCount: profile.ownedArtworkCount,
-                              artistAddress: profile.address,
-                              artistUsername: profile.username,
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                SliverOpacity(
-                  opacity: _topContentOpacity,
-                  sliver: const SliverToBoxAdapter(
-                    child: SizedBox(height: MallowTheme.spacing20),
-                  ),
-                ),
-              ],
+                          : truncateAddress(profile.address),
+                      handle: profile.handle.isNotEmpty ? profile.handle : null,
+                      role: profile.role,
+                      roles: profile.roles,
+                      isVerified: profile.isVerified,
+                      isFollowing: state.isFollowing,
+                      onFollowTap: () async {
+                        // Following is a social action — gated behind a Profile.
+                        // In Account mode this prompts switch/create.
+                        if (!await requireProfile(context)) return;
+                        if (!context.mounted) return;
+                        final wallet = await sl<WalletRepository>()
+                            .getActiveWallet();
+                        if (!context.mounted) return;
+                        if (wallet != null && !wallet.canSign) {
+                          await showViewOnlyPrompt(context);
+                          return;
+                        }
+                        context.read<UserProfileBloc>().add(
+                          const UserProfileEvent.toggleFollow(),
+                        );
+                      },
+                      // The menu is no longer own-profile-only: Report / Block
+                      // live behind it on other people's profiles, and an
+                      // affordance a reviewer can't find is a rejection.
+                      onMenuTap: _showOptionsSheet,
+                      showFollowButton: !_isOwnProfile,
+                    ),
 
-              // In-flow filter chips (Created / Collections / Curations / Owned)
-              // and sort/view-mode row. Renders in the natural scroll position,
-              // with no safe-area inset. The floating overlay (in the parent
-              // Stack) takes over with a safe-area inset as this bar approaches
-              // the notch — see `_FilterSortBar` and the cross-fade logic.
-              SliverOpacity(
-                opacity: _topContentOpacity,
-                sliver: SliverToBoxAdapter(
-                  child: _FilterSortBar(
-                    key: _pinHeaderBoxKey,
-                    visibleTabs: _visibleTabs,
-                    activeTab: state.activeTab,
-                    activeSort: state.activeSort,
-                    sortLabel: _sortLabel,
-                    viewModeIconAsset: _viewModeIcon,
-                    onFilterTap: _showFiltersSheet,
-                    filterCount: _filterCount,
-                  ),
+                    // 3. About | Stats | Wallets tab bar
+                    ProfileTabBar(
+                      tabs: _sectionLabels,
+                      selectedIndex: _activeSection,
+                      onTabSelected: (i) => setState(() => _activeSection = i),
+                    ),
+
+                    // 4. Section content — only the slot directly under the tab
+                    //    bar swaps between About / Stats / Wallets. Cast pill and
+                    //    everything below stay visible across tabs, mirroring the
+                    //    History/Offers fade in [ArtworkDetailScreen]. Height
+                    //    animates between tabs so the elements below glide rather
+                    //    than snap.
+                    SliverToBoxAdapter(
+                      child: AnimatedTabContent(
+                        activeIndex: _activeSection,
+                        builder: (_, idx) => _sectionContent(idx),
+                      ),
+                    ),
+
+                    // "You own" card — only show once youOwnArtworks has loaded
+                    if (state.youOwnArtworks != null &&
+                        profile.ownedArtworkCount > 0) ...[
+                      const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                      ProfileYouOwnBanner(
+                        count: profile.ownedArtworkCount,
+                        thumbnailUrls: profile.ownedArtworkThumbnailUrls,
+                        onTap: () {
+                          final name =
+                              (profile.displayName?.isNotEmpty ?? false)
+                              ? profile.displayName!
+                              : profile.username.isNotEmpty
+                              ? profile.username
+                              : truncateAddress(profile.address);
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => PortfolioGroupScreen(
+                                group: ArtGroup(
+                                  id: 'artist:${profile.address}',
+                                  type: ArtGroupType.artist,
+                                  name: name,
+                                  thumbnailUrl: profile.avatarUrl,
+                                  artworkCount: profile.ownedArtworkCount,
+                                  artistAddress: profile.address,
+                                  artistUsername: profile.username,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      const SliverToBoxAdapter(
+                        child: SizedBox(height: MallowTheme.spacing20),
+                      ),
+                    ],
+
+                    // In-flow filter chips (Created / Collections / Curations / Owned)
+                    // and sort/view-mode row. Renders in the natural scroll position,
+                    // with no safe-area inset. The floating overlay (in the parent
+                    // Stack) takes over with a safe-area inset as this bar approaches
+                    // the notch — see `_FilterSortBar` and the cross-fade logic.
+                    SliverToBoxAdapter(
+                      child: _FilterSortBar(
+                        key: _pinHeaderBoxKey,
+                        visibleTabs: _visibleTabs,
+                        activeTab: state.activeTab,
+                        activeSort: state.activeSort,
+                        sortLabel: _sortLabel,
+                        viewModeIconAsset: _viewModeIcon,
+                        onFilterTap: _showFiltersSheet,
+                        filterCount: _filterCount,
+                      ),
+                    ),
+                  ],
                 ),
               ),
 
@@ -779,37 +775,40 @@ class _LoadedProfileState extends State<_LoadedProfile> {
         ),
 
         // Floating top bar + filter/sort bar that fades in as the in-flow
-        // bar reaches the top bar's bottom edge. Slides 20px into place
-        // during the fade so chips stay aligned with the in-flow bar's
-        // chips during the cross-fade.
+        // bar reaches the top bar's bottom edge. Driven by ValueListenableBuilder
+        // so scrolling never rebuilds the artwork grid.
         Positioned(
-          top: _topFadeRange * _topContentOpacity,
+          top: 0,
           left: 0,
           right: 0,
-          child: IgnorePointer(
-            ignoring: _topContentOpacity > 0.5,
-            child: Opacity(
-              opacity: 1 - _topContentOpacity,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  PinnedTopBar(
-                    topInset: safeAreaTop,
-                    title: _profileLabel,
-                    onBack: () => context.pop(),
-                    onMenuTap: _showOptionsSheet,
-                  ),
-                  _FilterSortBar(
-                    visibleTabs: _visibleTabs,
-                    activeTab: state.activeTab,
-                    activeSort: state.activeSort,
-                    sortLabel: _sortLabel,
-                    viewModeIconAsset: _viewModeIcon,
-                    onFilterTap: _showFiltersSheet,
-                    filterCount: _filterCount,
-                  ),
-                ],
+          child: ValueListenableBuilder<double>(
+            valueListenable: _topContentOpacity,
+            builder: (context, opacity, child) => Transform.translate(
+              offset: Offset(0, _topFadeRange * opacity),
+              child: IgnorePointer(
+                ignoring: opacity > 0.5,
+                child: Opacity(opacity: 1 - opacity, child: child),
               ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PinnedTopBar(
+                  topInset: safeAreaTop,
+                  title: _profileLabel,
+                  onBack: () => context.pop(),
+                  onMenuTap: _showOptionsSheet,
+                ),
+                _FilterSortBar(
+                  visibleTabs: _visibleTabs,
+                  activeTab: state.activeTab,
+                  activeSort: state.activeSort,
+                  sortLabel: _sortLabel,
+                  viewModeIconAsset: _viewModeIcon,
+                  onFilterTap: _showFiltersSheet,
+                  filterCount: _filterCount,
+                ),
+              ],
             ),
           ),
         ),

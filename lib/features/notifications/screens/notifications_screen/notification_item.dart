@@ -69,11 +69,25 @@ class _NotificationItem extends StatelessWidget {
                 ],
               ),
             ),
+            if (contents.imageUrl case final imageUrl?) ...[
+              const SizedBox(width: 12),
+              MallowNetworkImage(
+                key: const Key('notification-artwork-image'),
+                imageUrl: imageUrl,
+                logicalSize: _imageSize,
+                width: _imageSize,
+                height: _imageSize,
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ],
           ],
         ),
       ),
     );
   }
+
+  /// Side of the artwork thumbnail a received artwork shows.
+  static const double _imageSize = 48;
 
   Widget _buildLinkRow(BuildContext context, NotificationContents contents) {
     if (contents.extraLinkLabel != null) {
@@ -107,12 +121,31 @@ class _NotificationItem extends StatelessWidget {
   }
 
   void _handleTap(BuildContext context, NotificationContents contents) {
+    // A received transfer opens as the wallet that received it, as its push
+    // does: the artwork that arrived, or the transaction in the activity. A
+    // token row from before the backend stored the transaction names no
+    // target, and a tap on it does nothing.
+    if (notification.type == api.NotificationType.assetReceived) {
+      final transfer = ReceivedTransferTarget.fromData(
+        notification.data,
+        link: contents.linkPath,
+        receivedAt: notification.createdAt,
+      );
+      if (transfer != null) {
+        unawaited(openReceivedTransfer(context, transfer));
+        return;
+      }
+    }
     // The helper stores the link exactly as the backend/webapp builds it, so a
     // destination mobile has no screen for (Gumball, Jellybean, store, Talk
     // post, staking) resolves to a mallow.art URL instead of a route go_router
     // would fail to match.
     final link = resolveNotificationLink(contents.linkPath);
     if (link == null) return;
+    if (isNotificationAppLink(link)) {
+      sl<DeepLinkHandlerRegistry>().handle(Uri.parse(link), replay: false);
+      return;
+    }
     if (isNotificationWebLink(link)) {
       openNotificationWebLink(link);
       return;
@@ -168,6 +201,7 @@ class _NotificationIcon extends StatelessWidget {
       case api.NotificationType.raffleTicketsSold:
       case api.NotificationType.storeProductSold:
       case api.NotificationType.newStakingRewards:
+      case api.NotificationType.assetReceived:
         return '$_icons/notif_coin.svg';
       case api.NotificationType.newBid:
       case api.NotificationType.auctionStarted:
@@ -219,6 +253,7 @@ class _NotificationIcon extends StatelessWidget {
       case api.NotificationType.newSubscribers:
         return '$_icons/notif_users.svg';
       case api.NotificationType.test:
+      case api.NotificationType.termsUpdated:
       case api.NotificationType.unknown:
         return '$_icons/bell.svg';
     }

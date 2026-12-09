@@ -110,7 +110,7 @@ Read before touching anything that talks to the backend:
 - [docs/architecture.md](docs/architecture.md) — file structure, naming, state management.
 - [docs/api.md](docs/api.md) — the `/v1` vs `/v2` split. Different services with different wire conventions; picking the wrong one is the common first mistake.
 
-Also in `docs/`: [security.md](docs/security.md), [backend.md](docs/backend.md) (every external service and what breaks without it), [keystone.md](docs/keystone.md) (QR hardware-wallet signing), [workflow.md](docs/workflow.md) (CLI, adding features, testing).
+Also in `docs/`: [security.md](docs/security.md), [backend.md](docs/backend.md) (every external service and what breaks without it), [keystone.md](docs/keystone.md) (QR hardware-wallet signing), [signing-links.md](docs/signing-links.md) (the links other apps send to ask for a signature), [workflow.md](docs/workflow.md) (CLI, adding features, testing).
 
 ### Theme colors
 

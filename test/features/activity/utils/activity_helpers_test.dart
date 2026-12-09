@@ -258,6 +258,8 @@ void main() {
         api.ActivityType.stake: 'Staked',
         api.ActivityType.unstake: 'Unstaked',
         api.ActivityType.stakeWithdraw: 'Claimed stake',
+        api.ActivityType.burn: 'Burned',
+        api.ActivityType.edit: 'Edited',
         api.ActivityType.unknown: 'Unknown transaction',
       };
 

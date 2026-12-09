@@ -21,6 +21,7 @@ import '../../../shared/pagination/drain_pages.dart';
 import '../../../shared/pagination/pagination_bloc.dart';
 import '../../../shared/pagination/pagination_scroll_listener.dart';
 import '../../../shared/theme/mallow_theme.dart';
+import '../../../shared/utils/profile_handle_link.dart';
 import '../../../shared/widgets/account_avatar.dart';
 import '../../../shared/widgets/app_snack_bar.dart';
 import '../../../shared/widgets/loading_indicator.dart';
@@ -103,7 +104,9 @@ class _PortfolioGroupScreenState extends State<PortfolioGroupScreen> {
   static const double _topFadeRange = 20;
   final _scrollController = ScrollController();
   final GlobalKey _pinHeaderBoxKey = GlobalKey();
-  double _topContentOpacity = 1;
+  final ValueNotifier<double> _topContentOpacity = ValueNotifier<double>(1);
+  late final Animation<double> _topContentOpacityAnimation =
+      Animation.fromValueListenable(_topContentOpacity);
 
   late final PortfolioRepository _repository;
   late final PaginationBloc<PortfolioArtwork> _bloc;
@@ -169,6 +172,7 @@ class _PortfolioGroupScreenState extends State<PortfolioGroupScreen> {
 
     _paginationListener = PaginationScrollListener(
       controller: _scrollController,
+      viewportTriggerRatio: PaginationScrollListener.artworkTriggerRatio,
       onLoadMore: () => _bloc.add(const PaginationLoadMoreRequested()),
       canLoadMore: () {
         final s = _bloc.state;
@@ -213,6 +217,7 @@ class _PortfolioGroupScreenState extends State<PortfolioGroupScreen> {
     _hiddenSignalSub?.cancel();
     _paginationListener.detach();
     _scrollController.dispose();
+    _topContentOpacity.dispose();
     _bloc.close();
     super.dispose();
   }
@@ -226,10 +231,10 @@ class _PortfolioGroupScreenState extends State<PortfolioGroupScreen> {
     final ro = ctx.findRenderObject();
     if (ro is! RenderBox || !ro.attached) return;
     final dy = ro.localToGlobal(Offset.zero).dy;
-    final safeAreaTop = MediaQuery.of(context).padding.top;
+    final safeAreaTop = MediaQuery.paddingOf(context).top;
     final fade = ((dy - safeAreaTop) / _topFadeRange).clamp(0.0, 1.0);
-    if ((fade - _topContentOpacity).abs() > 0.005) {
-      setState(() => _topContentOpacity = fade);
+    if ((fade - _topContentOpacity.value).abs() > 0.005) {
+      _topContentOpacity.value = fade;
     }
   }
 
@@ -616,14 +621,13 @@ class _PortfolioGroupScreenState extends State<PortfolioGroupScreen> {
 
   Future<void> _shareArtist() async {
     final group = widget.group;
-    // Canonical profile URL: prefer the username link (`/u/<username>`),
-    // fall back to the address link (`/a/<address>`) — see [UserProfileScreen].
-    final username = group.artistUsername;
-    final path = (username != null && username.isNotEmpty)
-        ? AppRoutes.deepLinkProfileByUsernamePath(username)
-        : AppRoutes.deepLinkProfilePath(group.artistAddress!);
     await SharePlus.instance.share(
-      ShareParams(uri: Uri.parse('https://mallow.art$path')),
+      ShareParams(
+        uri: profileShareLink(
+          username: group.artistUsername,
+          address: group.artistAddress,
+        ),
+      ),
     );
   }
 
@@ -951,133 +955,128 @@ class _PortfolioGroupScreenState extends State<PortfolioGroupScreen> {
                       controller: _scrollController,
                       physics: const AlwaysScrollableScrollPhysics(),
                       slivers: [
-                        // --- Header bar: back · group type · kebab ---
-                        SliverOpacity(
-                          opacity: _topContentOpacity,
-                          sliver: SliverOverscrollAnchored(
-                            child: Padding(
-                              padding: EdgeInsets.only(
-                                left: MallowTheme.spacing20,
-                                right: MallowTheme.spacing20,
-                                top: safeAreaTop + MallowTheme.spacingMd,
-                              ),
-                              child: SizedBox(
-                                height: 40,
-                                child: Row(
-                                  children: [
-                                    TapTargetExpander(
-                                      child: GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () =>
-                                            Navigator.of(context).pop(),
-                                        child: SizedBox(
-                                          width: 24,
-                                          height: 40,
-                                          child: Align(
-                                            alignment: Alignment.centerLeft,
-                                            child: SvgPicture.asset(
-                                              'assets/icons/arrow_left.svg',
-                                              width: 16,
-                                              height: 16,
-                                              colorFilter: ColorFilter.mode(
-                                                colors.textPrimary,
-                                                BlendMode.srcIn,
+                        SliverFadeTransition(
+                          opacity: _topContentOpacityAnimation,
+                          sliver: SliverMainAxisGroup(
+                            slivers: [
+                              // --- Header bar: back · group type · kebab ---
+                              SliverOverscrollAnchored(
+                                child: Padding(
+                                  padding: EdgeInsets.only(
+                                    left: MallowTheme.spacing20,
+                                    right: MallowTheme.spacing20,
+                                    top: safeAreaTop + MallowTheme.spacingMd,
+                                  ),
+                                  child: SizedBox(
+                                    height: 40,
+                                    child: Row(
+                                      children: [
+                                        TapTargetExpander(
+                                          child: GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: () =>
+                                                Navigator.of(context).pop(),
+                                            child: SizedBox(
+                                              width: 24,
+                                              height: 40,
+                                              child: Align(
+                                                alignment: Alignment.centerLeft,
+                                                child: SvgPicture.asset(
+                                                  'assets/icons/arrow_left.svg',
+                                                  width: 16,
+                                                  height: 16,
+                                                  colorFilter: ColorFilter.mode(
+                                                    colors.textPrimary,
+                                                    BlendMode.srcIn,
+                                                  ),
+                                                ),
                                               ),
                                             ),
                                           ),
                                         ),
-                                      ),
-                                    ),
-                                    Expanded(
-                                      child: Text(
-                                        _typeLabel,
-                                        textAlign: TextAlign.center,
-                                        style: MallowTheme.uiCaption.copyWith(
-                                          color: colors.textPrimary,
-                                        ),
-                                      ),
-                                    ),
-                                    SizedBox(
-                                      width: 24,
-                                      height: 40,
-                                      child: showKebab
-                                          ? TapTargetExpander(
-                                              child: GestureDetector(
-                                                behavior:
-                                                    HitTestBehavior.opaque,
-                                                onTap: _showGroupMenu,
-                                                child: Align(
-                                                  alignment:
-                                                      Alignment.centerRight,
-                                                  child: SvgPicture.asset(
-                                                    'assets/icons/dots_vertical.svg',
-                                                    width: 16,
-                                                    height: 16,
-                                                    colorFilter:
-                                                        ColorFilter.mode(
-                                                          colors.textPrimary,
-                                                          BlendMode.srcIn,
-                                                        ),
-                                                  ),
+                                        Expanded(
+                                          child: Text(
+                                            _typeLabel,
+                                            textAlign: TextAlign.center,
+                                            style: MallowTheme.uiCaption
+                                                .copyWith(
+                                                  color: colors.textPrimary,
                                                 ),
-                                              ),
-                                            )
-                                          : null,
+                                          ),
+                                        ),
+                                        SizedBox(
+                                          width: 24,
+                                          height: 40,
+                                          child: showKebab
+                                              ? TapTargetExpander(
+                                                  child: GestureDetector(
+                                                    behavior:
+                                                        HitTestBehavior.opaque,
+                                                    onTap: _showGroupMenu,
+                                                    child: Align(
+                                                      alignment:
+                                                          Alignment.centerRight,
+                                                      child: SvgPicture.asset(
+                                                        'assets/icons/dots_vertical.svg',
+                                                        width: 16,
+                                                        height: 16,
+                                                        colorFilter:
+                                                            ColorFilter.mode(
+                                                              colors
+                                                                  .textPrimary,
+                                                              BlendMode.srcIn,
+                                                            ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                )
+                                              : null,
+                                        ),
+                                      ],
                                     ),
-                                  ],
+                                  ),
                                 ),
                               ),
-                            ),
-                          ),
-                        ),
 
-                        // --- Title + subtitle ---
-                        SliverOpacity(
-                          opacity: _topContentOpacity,
-                          sliver: SliverToBoxAdapter(
-                            child: Padding(
-                              padding: const EdgeInsets.only(
-                                left: MallowTheme.spacing20,
-                                right: MallowTheme.spacing20,
-                                top: MallowTheme.spacing20,
+                              // --- Title + subtitle ---
+                              SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: MallowTheme.spacing20,
+                                    right: MallowTheme.spacing20,
+                                    top: MallowTheme.spacing20,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      _buildIdentity(artworkCount),
+                                      const SizedBox(height: 16),
+                                      _buildActionRow(
+                                        canAct: artworks.isNotEmpty,
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _buildIdentity(artworkCount),
-                                  const SizedBox(height: 16),
-                                  _buildActionRow(canAct: artworks.isNotEmpty),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
 
-                        // In-flow sort/view-mode bar. The floating overlay (in
-                        // the parent Stack) takes over with a safe-area inset
-                        // as this bar approaches the notch — see
-                        // [SortViewModeBar] and the cross-fade logic below.
-                        SliverOpacity(
-                          opacity: _topContentOpacity,
-                          sliver: SliverToBoxAdapter(
-                            child: SortViewModeBar(
-                              key: _pinHeaderBoxKey,
-                              sortLabel: _sortLabel,
-                              currentSort: _sort,
-                              viewModeIcon: _viewMode.iconAsset,
-                              onSortChanged: _applySort,
-                              onViewModeToggle: _toggleViewMode,
-                            ),
+                              // In-flow sort/view-mode bar.
+                              SliverToBoxAdapter(
+                                child: SortViewModeBar(
+                                  key: _pinHeaderBoxKey,
+                                  sortLabel: _sortLabel,
+                                  currentSort: _sort,
+                                  viewModeIcon: _viewMode.iconAsset,
+                                  onSortChanged: _applySort,
+                                  onViewModeToggle: _toggleViewMode,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
 
                         // --- Content ---
-                        if (isLoading)
-                          const SliverFillRemaining(
-                            hasScrollBody: false,
-                            child: Center(child: MallowLoadingIndicator()),
-                          )
-                        else if (artworks.isEmpty)
+                        if (artworks.isEmpty && !isLoading)
                           SliverFillRemaining(
                             hasScrollBody: false,
                             child: Center(
@@ -1093,31 +1092,27 @@ class _PortfolioGroupScreenState extends State<PortfolioGroupScreen> {
                           switch (_viewMode) {
                             ArtworkViewMode.masonry => AllArtMasonry(
                               artworks: artworks,
+                              isLoading:
+                                  isLoading || (loaded?.isLoadingMore ?? false),
                               onTap: _openArtworkDetail,
                               onLongPress: _showArtworkContextMenu,
                             ),
                             ArtworkViewMode.detail => AllArtDetail(
                               artworks: artworks,
+                              isLoading:
+                                  isLoading || (loaded?.isLoadingMore ?? false),
                               onTap: _openArtworkDetail,
                               onLongPress: _showArtworkContextMenu,
                             ),
                             ArtworkViewMode.grid => AllArtGrid(
                               artworks: artworks,
+                              isLoading:
+                                  isLoading || (loaded?.isLoadingMore ?? false),
                               onTap: _openArtworkDetail,
                               onLongPress: _showArtworkContextMenu,
                             ),
                           },
 
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              vertical: MallowTheme.spacingMd,
-                            ),
-                            child: (loaded?.isLoadingMore ?? false)
-                                ? const Center(child: MallowLoadingIndicator())
-                                : const SizedBox.shrink(),
-                          ),
-                        ),
                         const SliverToBoxAdapter(
                           child: NavBarBottomReserve(base: 120),
                         ),
@@ -1130,21 +1125,25 @@ class _PortfolioGroupScreenState extends State<PortfolioGroupScreen> {
                   // 20px into place during the fade so the row stays aligned
                   // with the in-flow bar during the cross-fade.
                   Positioned(
-                    top: _topFadeRange * _topContentOpacity,
+                    top: 0,
                     left: 0,
                     right: 0,
-                    child: IgnorePointer(
-                      ignoring: _topContentOpacity > 0.5,
-                      child: Opacity(
-                        opacity: 1 - _topContentOpacity,
-                        child: SortViewModeBar(
-                          sortLabel: _sortLabel,
-                          currentSort: _sort,
-                          viewModeIcon: _viewMode.iconAsset,
-                          onSortChanged: _applySort,
-                          onViewModeToggle: _toggleViewMode,
-                          topInset: safeAreaTop,
+                    child: ValueListenableBuilder<double>(
+                      valueListenable: _topContentOpacity,
+                      builder: (context, opacity, child) => Transform.translate(
+                        offset: Offset(0, _topFadeRange * opacity),
+                        child: IgnorePointer(
+                          ignoring: opacity > 0.5,
+                          child: Opacity(opacity: 1 - opacity, child: child),
                         ),
+                      ),
+                      child: SortViewModeBar(
+                        sortLabel: _sortLabel,
+                        currentSort: _sort,
+                        viewModeIcon: _viewMode.iconAsset,
+                        onSortChanged: _applySort,
+                        onViewModeToggle: _toggleViewMode,
+                        topInset: safeAreaTop,
                       ),
                     ),
                   ),

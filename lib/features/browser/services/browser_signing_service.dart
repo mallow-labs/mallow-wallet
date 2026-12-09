@@ -24,6 +24,8 @@ import '../../../core/services/token_price_service.dart';
 import '../../../shared/utils/chain.dart';
 import '../../../shared/widgets/mallow_sheet.dart';
 import '../../../shared/widgets/app_snack_bar.dart';
+import '../../../shared/widgets/signing_review_layout.dart'
+    show ReviewUnverifiedSender;
 import '../../../shared/widgets/simulation_review_sheet.dart';
 import '../../../shared/widgets/transaction_expiry.dart';
 import '../../../shared/widgets/transaction_pipeline_sheet.dart';
@@ -1049,8 +1051,14 @@ class BrowserSigningService {
     route = mallowSheetRoute<void>(
       context: context,
       isScrollControlled: true,
-      builder: (sheetContext) =>
-          builder(() => decide(false), () => decide(true)),
+      builder: (sheetContext) {
+        final sheet = builder(() => decide(false), () => decide(true));
+        // A request that came by link reported its own origin. Every review
+        // under this shows it without the lock and says nothing verifies it.
+        return request.context.reportedByApp
+            ? ReviewUnverifiedSender(child: sheet)
+            : sheet;
+      },
     );
     // Remove this exact route; cancellation must never pop a newer auth or app
     // route. Guarding the signature alone would leave stale approval UI alive.

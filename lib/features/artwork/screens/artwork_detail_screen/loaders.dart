@@ -71,6 +71,7 @@ extension _ArtworkDetailLoaders on _ArtworkDetailViewState {
           // alone misses delegate-only and non-custodial listings.
           listingType: artwork.listingType,
           inGroupedSale: artwork.groupedSale != null,
+          tokenStandard: artwork.tokenStandard,
         )
         .onError(
           (Object _, StackTrace _) => const UnresolvedArtworkPermissions(),
@@ -99,6 +100,8 @@ extension _ArtworkDetailLoaders on _ArtworkDetailViewState {
       setState(() {
         if (!perms.resolveFailed) {
           _corePermanentDelegate.value = perms.hasCorePermanentDelegate;
+          _coreListingDelegateWarningExempt =
+              perms.coreListingDelegateWarningExempt;
         }
         if (!preserveOptimistic) _permissions = perms;
         _resolvedOptionsPermissions = perms;

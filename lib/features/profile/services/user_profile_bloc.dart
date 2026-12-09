@@ -430,34 +430,44 @@ class UserProfileBloc extends Bloc<UserProfileEvent, UserProfileState> {
     return all.where((a) => a.isNotEmpty).map(apiOwnerAddress).toSet().toList();
   }
 
-  Future<void> _onLoad(
-    UserProfileLoad event,
-    Emitter<UserProfileState> emit,
-  ) async {
-    _currentAddress = event.address;
+  Future<void> _onLoad(UserProfileLoad event, Emitter<UserProfileState> emit) =>
+      _loadProfile(address: event.address, emit: emit);
+
+  Future<void> _loadProfile({
+    required String address,
+    required Emitter<UserProfileState> emit,
+    UserProfile? preloadedProfile,
+  }) async {
+    _currentAddress = address;
 
     final currentAddress = _authService.currentAddress;
     final isViewingOtherUser =
-        currentAddress != null && currentAddress != event.address;
+        currentAddress != null && currentAddress != address;
 
-    final savedArtworkViewMode = await loadArtworkViewMode();
-    final savedGroupViewMode = await loadGroupViewMode();
-
-    // Phase 0: Try Drift cache for instant first paint. Skipped when this
-    // profile is already on screen (pull-to-refresh / post-edit reload):
-    // repainting from cache would show staler data than what's visible and
-    // reset the user's active tab to the initial one.
+    // Phase 0: Try Drift cache for instant first paint (including stale cache,
+    // since Phase 1+2 immediately revalidate). Skipped when this profile is
+    // already on screen (pull-to-refresh / post-edit reload): repainting from
+    // cache would show staler data than what's visible and reset the user's
+    // active tab to the initial one.
     final alreadyOnScreen =
         state is UserProfileLoaded &&
-        (state as UserProfileLoaded).profile.address == event.address;
-    final cached = alreadyOnScreen
-        ? null
-        : await _repository.getCachedProfile(event.address);
+        (state as UserProfileLoaded).profile.address == address;
+    final initialReads = await Future.wait<Object?>([
+      loadArtworkViewMode(),
+      loadGroupViewMode(),
+      if (alreadyOnScreen)
+        Future<CachedProfileData?>.value(null)
+      else
+        _repository.getCachedProfile(address),
+    ]);
+    final savedArtworkViewMode = initialReads[0] as ArtworkViewMode;
+    final savedGroupViewMode = initialReads[1] as PortfolioViewMode;
+    final cached = initialReads[2] as CachedProfileData?;
     if (cached != null) {
       _allArtworks = cached.artworks;
       _allOwnedArtworks = cached.ownedArtworks;
       _allGroups = cached.groups;
-      final isFollowing = _authService.isFollowing(event.address);
+      final isFollowing = _authService.isFollowing(address);
       emit(
         UserProfileState.loaded(
           profile: cached.profile,
@@ -477,8 +487,10 @@ class UserProfileBloc extends Bloc<UserProfileEvent, UserProfileState> {
     }
 
     try {
-      // Phase 1: Fast profile info (~500ms)
-      final profile = await _repository.getUserProfile(event.address);
+      // Phase 1: Fast profile info (~500ms) — skipped when the caller already
+      // resolved the profile (e.g. @username navigation).
+      final profile =
+          preloadedProfile ?? await _repository.getUserProfile(address);
       if (isClosed) return;
 
       final isPrimaryLister = profile.roles.contains('primaryLister');
@@ -508,7 +520,7 @@ class UserProfileBloc extends Bloc<UserProfileEvent, UserProfileState> {
         youOwnTotal: currentLoaded?.profile.ownedArtworkCount ?? 0,
       );
 
-      final isFollowing = _authService.isFollowing(event.address);
+      final isFollowing = _authService.isFollowing(address);
 
       emit(
         UserProfileState.loaded(
@@ -611,7 +623,7 @@ class UserProfileBloc extends Bloc<UserProfileEvent, UserProfileState> {
       // public curations by address. Own-profile is session-wide (any session
       // wallet, incl. a non-active linked one), matching the screen's gate.
       final isOwnProfile = _computeIsOwnProfile(
-        ownerAddress: event.address,
+        ownerAddress: address,
         linkedAddresses: profile.linkedAddresses,
       );
       final collectionsF = _repository.getUserCollections(addresses);
@@ -623,7 +635,7 @@ class UserProfileBloc extends Bloc<UserProfileEvent, UserProfileState> {
       // (only hardware / watch-only session wallets remain). No active switch.
       final needsVerifyF = isOwnProfile
           ? _resolvePrivateCurationsGate(
-              ownerAddress: event.address,
+              ownerAddress: address,
               linkedAddresses: profile.linkedAddresses,
             )
           : Future.value(false);
@@ -631,7 +643,7 @@ class UserProfileBloc extends Bloc<UserProfileEvent, UserProfileState> {
         await needsVerifyF;
         return _fetchCurationGroups(
           isOwnProfile: isOwnProfile,
-          ownerAddress: event.address,
+          ownerAddress: address,
           creatorName: formatUsernameOrAddress(
             username: profile.handle,
             address: profile.address,
@@ -676,7 +688,7 @@ class UserProfileBloc extends Bloc<UserProfileEvent, UserProfileState> {
       });
 
       final youOwnFuture = isViewingOtherUser
-          ? _repository.getYouOwnArtworks(event.address).then((result) {
+          ? _repository.getYouOwnArtworks(address).then((result) {
               if (isClosed) return;
               freshYouOwn = result.artworks;
 
@@ -718,7 +730,7 @@ class UserProfileBloc extends Bloc<UserProfileEvent, UserProfileState> {
       // Cache the full result (fire-and-forget)
       unawaited(
         _repository.cacheProfile(
-          event.address,
+          address,
           CachedProfileData(
             profile: (state as UserProfileLoaded).profile,
             artworks: freshArtworks ?? _allArtworks,
@@ -762,8 +774,13 @@ class UserProfileBloc extends Bloc<UserProfileEvent, UserProfileState> {
           emit(const UserProfileState.error(message: 'User not found'));
           return;
         }
-        // Delegate to the address-based load flow
-        add(UserProfileEvent.load(address: value.address));
+        // Continue loading content directly with the already-fetched profile
+        // instead of issuing a second sequential getUserProfile(address) call.
+        await _loadProfile(
+          address: value.address,
+          emit: emit,
+          preloadedProfile: value,
+        );
       case ResultFailure(:final error):
         debugPrint(
           '[UserProfileBloc] Username lookup failed: ${error.message}',
@@ -1324,14 +1341,14 @@ class UserProfileBloc extends Bloc<UserProfileEvent, UserProfileState> {
 
     if (isArtworkListTab(currentState.activeTab)) {
       final next = currentState.artworkViewMode.next;
-      await saveArtworkViewMode(next);
       emit(currentState.copyWith(artworkViewMode: next));
+      unawaited(saveArtworkViewMode(next));
     } else {
       final next = currentState.groupViewMode == PortfolioViewMode.list
           ? PortfolioViewMode.grid
           : PortfolioViewMode.list;
-      await saveGroupViewMode(next);
       emit(currentState.copyWith(groupViewMode: next));
+      unawaited(saveGroupViewMode(next));
     }
   }
 

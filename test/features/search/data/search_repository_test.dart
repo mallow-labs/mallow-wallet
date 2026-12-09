@@ -3,11 +3,15 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mallow_api/mallow_api.dart' as api;
+import 'package:mallow_wallet/core/result/app_failure.dart';
+import 'package:mallow_wallet/core/result/result.dart';
 import 'package:mallow_wallet/features/search/data/search_repository.dart';
 import 'package:mallow_wallet/features/search/models/search_models.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _Api extends Mock implements api.MallowApiClient {}
+
+class _V2 extends Mock implements api.MallowApiV2Client {}
 
 class _Dio extends Mock implements Dio {}
 
@@ -32,7 +36,7 @@ void main() {
       ).thenAnswer((_) => tokens.future);
       final updates = <SearchResults>[];
       final firstUpdate = Completer<void>();
-      final result = SearchRepository(client, dio).search(
+      final result = SearchRepository(client, _V2(), dio).search(
         'art',
         onUpdate: (value) {
           updates.add(value);
@@ -114,7 +118,7 @@ void main() {
         queryParameters: any(named: 'queryParameters'),
       ),
     ).thenThrow(Exception('offline'));
-    final result = await SearchRepository(client, dio).search('art');
+    final result = await SearchRepository(client, _V2(), dio).search('art');
     expect(result.isLoading, isFalse);
     expect(result.curations.single.id, 'curation');
   });
@@ -135,7 +139,7 @@ void main() {
           () => client.explore(any()),
         ).thenAnswer((_) async => const api.ExploreResponse());
 
-        await SearchRepository(client, _Dio()).fetchArtworkResults(
+        await SearchRepository(client, _V2(), _Dio()).fetchArtworkResults(
           target,
           // The user's filter leaves `hidePrints` false, its default; that
           // must not bring the prints back.
@@ -153,5 +157,70 @@ void main() {
         );
       });
     }
+  });
+
+  test('the curations drilldown is the public list, most liked first, '
+      'by page', () async {
+    final v2 = _V2();
+    when(
+      () => v2.getPublicCurations(
+        page: any(named: 'page'),
+        pageSize: any(named: 'pageSize'),
+        sort: any(named: 'sort'),
+      ),
+    ).thenAnswer(
+      (_) async => api.ApiResponse(
+        result: api.PublicCurationsPage.fromJson({
+          'curations': [
+            {
+              'id': 'c1',
+              'name': 'Sunsets',
+              'shareSlug': 'ABCDEFGH',
+              'artworkCount': 7,
+              'likes': 3,
+              'curator': {'address': 'Curator111', 'username': 'ana'},
+              'previewArtworks': [
+                {
+                  'mintAccount': 'm1',
+                  'imageUrl': 'https://img/m1.png',
+                  'nsfw': true,
+                },
+                {
+                  'mintAccount': 'm2',
+                  'imageUrl': 'https://img/m2.png',
+                  'nsfw': false,
+                },
+              ],
+            },
+          ],
+          'total': 81,
+          'nextPage': 3,
+        }),
+      ),
+    );
+
+    final result = await SearchRepository(
+      _Api(),
+      v2,
+      _Dio(),
+    ).fetchFilterResults(SearchFilterType.curations, page: 2);
+
+    verify(
+      () => v2.getPublicCurations(
+        page: 2,
+        pageSize: kExplorePageSize,
+        sort: 'most-liked',
+      ),
+    ).called(1);
+    final item = (result as ResultSuccess<List<FilterResultItem>, AppFailure>)
+        .value
+        .single;
+    expect(item.curationId, 'c1');
+    expect(item.title, 'Sunsets');
+    expect(item.artworkCount, 7);
+    expect(item.creatorUsername, 'ana');
+    expect(item.creatorAddress, 'Curator111');
+    expect(item.thumbnailUrl, 'https://img/m1.png');
+    expect(item.nsfw, isTrue);
   });
 }

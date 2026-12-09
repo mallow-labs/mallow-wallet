@@ -56,7 +56,8 @@ enum _UsernameStatus { unchanged, invalid, checking, available, taken, error }
 ///   1. Upload banner + profile picture.
 ///   2. Username, display name, bio.
 ///   3. Select which wallets are linked to the profile.
-///   4. Social accounts, website, email, notification toggles.
+///   4. Social accounts, website, email, notification toggles, and whether the
+///      profile is listed in the mallow API.
 ///
 /// The wallet step lists **every account on the device**, each card offering its
 /// signable wallets that aren't already spoken for by another profile (resolved
@@ -131,6 +132,13 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   String? _email;
   bool _marketingUpdates = true;
   bool _disableEmailNotifications = false;
+
+  /// Whether the profile is in the paid mallow API, and the value the profile
+  /// held when it was loaded. The two differ only after the user flips the
+  /// toggle, and only then does Save send it: an untouched screen must not
+  /// write a setting the user never looked at.
+  bool _apiDistribution = true;
+  bool _savedApiDistribution = true;
 
   String _avatarUrl = '';
   String? _bannerUrl;
@@ -207,6 +215,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       _email = details?.email;
       _marketingUpdates = details?.marketingUpdates ?? true;
       _disableEmailNotifications = details?.disableEmailNotifications ?? false;
+      _apiDistribution = _savedApiDistribution = user?.apiDistribution ?? true;
       _isCreate = _originalUsername.isEmpty;
     }
     _usernameController.text = _originalUsername;
@@ -812,6 +821,18 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       );
       _auth.applyProfileUpdate(result.user, result.userDetails);
 
+      // The API listing lives on updateSettings. Send apiDistribution only:
+      // the backend leaves an absent disabledChains alone, so the active
+      // networks stay as they are, even if changed since on another device.
+      if (_apiDistribution != _savedApiDistribution) {
+        final settings = await _repo.updateSettings(
+          null,
+          apiDistribution: _apiDistribution,
+        );
+        _auth.applyProfileUpdate(settings.user, settings.userDetails);
+        _savedApiDistribution = settings.user.apiDistribution;
+      }
+
       // Apply the wallet changes after the (cheap, most-likely-to-succeed)
       // profile write. Unlink BEFORE link: a swap on a profile already at
       // kMaxProfileWallets must free the outgoing slot before the incoming link
@@ -968,6 +989,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         _bannerUrl = result.user.bannerUrl ?? _bannerUrl;
         _pickedAvatar = null;
         _pickedBanner = null;
+        // The profile now exists, so the extras step shows its stored value.
+        _apiDistribution = _savedApiDistribution = result.user.apiDistribution;
         _step++;
       });
     } catch (e) {
@@ -1177,6 +1200,43 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           label: 'Marketing updates',
           onChanged: (v) => setState(() => _marketingUpdates = v),
         ),
+        const SizedBox(height: 12),
+        // Not MallowToggle's own label: that one sits in an unbounded row and
+        // this one is long enough to overflow a narrow phone, so it wraps here.
+        MergeSemantics(
+          child: Row(
+            children: [
+              MallowToggle(
+                value: _apiDistribution,
+                onChanged: (v) => setState(() => _apiDistribution = v),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () =>
+                      setState(() => _apiDistribution = !_apiDistribution),
+                  child: const Text(
+                    'Include my profile in the mallow API',
+                    style: MallowTheme.uiBody,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          _apiDistribution
+              ? 'Developers can fetch your public profile through the mallow '
+                    'API, and you earn half of what they pay for it.'
+              : 'Paid API calls leave your profile out and show only your '
+                    'wallet address. Free API responses show what is public on '
+                    'mallow.art.',
+          style: MallowTheme.uiCaption.copyWith(
+            color: context.mallowColors.textSecondary,
+          ),
+        ),
       ],
     );
   }
@@ -1282,6 +1342,17 @@ class _ProfileUploadBox extends StatelessWidget {
     // Square thumbnails inset 10px top/bottom; full-bleed images fill the box.
     final double imageSide = square ? height - 20 : double.infinity;
     final double imageHeight = square ? height - 20 : height;
+    final double logicalWidth = square
+        ? height - 20
+        : (MediaQuery.sizeOf(context).width - MallowTheme.spacing20 * 2).clamp(
+            1.0,
+            double.infinity,
+          );
+    final int decodeWidth =
+        (logicalWidth * MediaQuery.devicePixelRatioOf(context)).ceil().clamp(
+          1,
+          4096,
+        );
     final Widget body;
     if (picked != null) {
       final image = ClipRRect(
@@ -1291,13 +1362,14 @@ class _ProfileUploadBox extends StatelessWidget {
           fit: BoxFit.cover,
           width: imageSide,
           height: imageHeight,
+          cacheWidth: decodeWidth,
         ),
       );
       body = square ? Center(child: image) : image;
     } else if (existingUrl != null && existingUrl!.isNotEmpty) {
       final image = MallowNetworkImage(
         imageUrl: existingUrl!,
-        logicalSize: 400,
+        logicalSize: logicalWidth,
         width: imageSide,
         height: imageHeight,
         borderRadius: radius,

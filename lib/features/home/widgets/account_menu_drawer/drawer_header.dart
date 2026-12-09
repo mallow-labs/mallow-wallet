@@ -184,11 +184,35 @@ class _DrawerHeader extends StatelessWidget {
                                 return nameText;
                               },
                             ),
-                            Text(
-                              formatUsd(totalUsdValue),
-                              style: MallowTheme.uiCaption.copyWith(
-                                color: context.mallowColors.textSecondary,
-                              ),
+                            Builder(
+                              builder: (context) {
+                                final style = MallowTheme.uiCaption.copyWith(
+                                  color: context.mallowColors.textSecondary,
+                                );
+                                // Subscribe directly to TokenBalanceBloc when
+                                // present so TabNavigator doesn't have to watch
+                                // balance ticks at the shell root.
+                                final balanceBloc = context
+                                    .read<TokenBalanceBloc?>();
+                                if (balanceBloc == null) {
+                                  return Text(
+                                    formatUsd(totalUsdValue),
+                                    style: style,
+                                  );
+                                }
+                                return BlocSelector<
+                                  TokenBalanceBloc,
+                                  TokenBalanceState,
+                                  double
+                                >(
+                                  selector: (s) => s.maybeMap(
+                                    loaded: (loaded) => loaded.totalUsdValue,
+                                    orElse: () => totalUsdValue,
+                                  ),
+                                  builder: (_, usd) =>
+                                      Text(formatUsd(usd), style: style),
+                                );
+                              },
                             ),
                           ],
                         ),

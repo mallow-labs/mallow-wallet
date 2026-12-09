@@ -117,7 +117,7 @@ enum MintPipelineStatus {
   /// Uploading picked files to IPFS.
   uploading,
 
-  /// `POST /v2/tx/nft/{mint,edit}` in flight.
+  /// `POST /v3/tx/nft/{mint,edit}` in flight.
   buildingTx,
 
   /// Waiting for the user's wallet to sign.
@@ -2378,7 +2378,7 @@ class MintBloc extends Bloc<MintEvent, MintState> {
     );
   }
 
-  /// Build the `POST /v2/tx/nft/mint` body for the current create state.
+  /// Build the `POST /v3/tx/nft/mint` body for the current create state.
   /// Selects the `kind` discriminator (1/1 → `core_asset`, editions →
   /// `core_master_edition_collection`, collection → `core_collection`)
   /// and slots the kind-specific fields — mirrors `buildMintShadowBody`
@@ -2489,7 +2489,7 @@ class MintBloc extends Bloc<MintEvent, MintState> {
         state.preEditCollectionMint != null;
   }
 
-  /// Build the `POST /v2/tx/nft/edit` body for the current edit state.
+  /// Build the `POST /v3/tx/nft/edit` body for the current edit state.
   ///
   /// Collection edits mirror the webapp's `fetchEditCollectionTxBase64`
   /// v2 body: `editTarget=parent_collection`, `createType=editCollection`,

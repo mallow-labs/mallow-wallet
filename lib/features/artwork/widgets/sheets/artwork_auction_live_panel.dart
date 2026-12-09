@@ -97,12 +97,20 @@ class _ArtworkAuctionLivePanelState extends State<ArtworkAuctionLivePanel> {
 
   Timer? _ticker;
   Duration? _tickerInterval;
-  DateTime _now = DateTime.now();
+  final ValueNotifier<DateTime> _nowNotifier = ValueNotifier<DateTime>(
+    DateTime.now(),
+  );
   bool _endedFired = false;
+  bool _lastPreStart = false;
+  bool _lastEnded = false;
+  bool _lastShowProgress = false;
+
+  DateTime get _now => _nowNotifier.value;
 
   @override
   void initState() {
     super.initState();
+    _capturePhase(_now);
     _syncTicker();
   }
 
@@ -119,13 +127,15 @@ class _ArtworkAuctionLivePanelState extends State<ArtworkAuctionLivePanel> {
     // `_syncTicker` recreates it against the new clock. A pushed-out `endsAt`
     // also re-arms the end callback.
     if (old?.endsAt != next?.endsAt || old?.startsAt != next?.startsAt) {
-      _now = DateTime.now();
-      _endedFired = next?.endsAt != null && next!.endsAt!.isAfter(_now)
+      final now = DateTime.now();
+      _nowNotifier.value = now;
+      _endedFired = next?.endsAt != null && next!.endsAt!.isAfter(now)
           ? false
           : _endedFired;
       _ticker?.cancel();
       _ticker = null;
     }
+    _capturePhase(_now);
     // A realtime refresh can also swap an on-bid auction (no clock) for a
     // started one (live countdown) — re-evaluate whether a ticker is needed.
     _syncTicker();
@@ -134,7 +144,33 @@ class _ArtworkAuctionLivePanelState extends State<ArtworkAuctionLivePanel> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _nowNotifier.dispose();
     super.dispose();
+  }
+
+  ({bool preStart, bool ended, bool showProgress}) _computePhase(DateTime now) {
+    final auction = widget.artwork.auctionMetadata;
+    final startsAt = auction?.startsAt;
+    final endsAt = auction?.endsAt;
+    final ended = widget.forceEnded || (endsAt != null && !endsAt.isAfter(now));
+    final preStart = !ended && startsAt != null && startsAt.isAfter(now);
+    final remaining = endsAt != null && endsAt.isAfter(now)
+        ? endsAt.difference(now)
+        : Duration.zero;
+    final progressWindow = _progressWindow(auction);
+    final showProgress =
+        !preStart &&
+        !ended &&
+        remaining > Duration.zero &&
+        remaining <= progressWindow;
+    return (preStart: preStart, ended: ended, showProgress: showProgress);
+  }
+
+  void _capturePhase(DateTime now) {
+    final phase = _computePhase(now);
+    _lastPreStart = phase.preStart;
+    _lastEnded = phase.ended;
+    _lastShowProgress = phase.showProgress;
   }
 
   /// Run the ticker only while there's a future instant to count toward —
@@ -172,7 +208,18 @@ class _ArtworkAuctionLivePanelState extends State<ArtworkAuctionLivePanel> {
       _tickerInterval = interval;
       _ticker = Timer.periodic(interval, (_) {
         if (!mounted) return;
-        setState(() => _now = DateTime.now());
+        final tickNow = DateTime.now();
+        _nowNotifier.value = tickNow;
+        final phase = _computePhase(tickNow);
+        if (phase.preStart != _lastPreStart ||
+            phase.ended != _lastEnded ||
+            phase.showProgress != _lastShowProgress) {
+          setState(() {
+            _lastPreStart = phase.preStart;
+            _lastEnded = phase.ended;
+            _lastShowProgress = phase.showProgress;
+          });
+        }
         _maybeFireEnded();
         _syncTicker();
       });
@@ -257,10 +304,18 @@ class _ArtworkAuctionLivePanelState extends State<ArtworkAuctionLivePanel> {
                 ),
               ),
               const SizedBox(width: MallowTheme.spacingSm),
-              Text(
-                _statusText(auction, now, preStart: preStart, ended: ended),
-                style: MallowTheme.uiCaption.copyWith(
-                  color: colors.textSecondary,
+              ValueListenableBuilder<DateTime>(
+                valueListenable: _nowNotifier,
+                builder: (_, tickNow, _) => Text(
+                  _statusText(
+                    auction,
+                    tickNow,
+                    preStart: preStart,
+                    ended: ended,
+                  ),
+                  style: MallowTheme.uiCaption.copyWith(
+                    color: colors.textSecondary,
+                  ),
                 ),
               ),
             ],
@@ -268,12 +323,24 @@ class _ArtworkAuctionLivePanelState extends State<ArtworkAuctionLivePanel> {
           if (showProgress) ...[
             const SizedBox(height: MallowTheme.spacing12),
             // Salmon fills the share of the final window still left, so it
-            // shrinks toward zero as the auction closes. Millisecond
-            // precision so the 100ms fine ticks each move the bar.
-            ArtworkSheetSupplyProgress(
-              sold: remaining.inMilliseconds.toDouble(),
-              total: progressWindow.inMilliseconds.toDouble(),
-              spark: true,
+            // shrinks toward zero as the auction closes. Scoped to
+            // _nowNotifier + RepaintBoundary so 100ms fine ticks only update
+            // the bar, never the bidder strip or action CTA below it.
+            RepaintBoundary(
+              child: ValueListenableBuilder<DateTime>(
+                valueListenable: _nowNotifier,
+                builder: (_, tickNow, _) {
+                  final liveRemaining =
+                      endsAt != null && endsAt.isAfter(tickNow)
+                      ? endsAt.difference(tickNow)
+                      : Duration.zero;
+                  return ArtworkSheetSupplyProgress(
+                    sold: liveRemaining.inMilliseconds.toDouble(),
+                    total: progressWindow.inMilliseconds.toDouble(),
+                    spark: true,
+                  );
+                },
+              ),
             ),
           ],
           if (hasBids && auction?.currentBidder != null) ...[

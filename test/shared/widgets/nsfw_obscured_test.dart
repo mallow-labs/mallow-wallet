@@ -79,7 +79,7 @@ void main() {
   testWidgets('unflagged artwork renders without any overlay', (tester) async {
     await setUpServices();
     await tester.pumpWidget(host(nsfw: false));
-    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsNothing);
   });
 
   testWidgets('unflagged artwork builds without PreferencesService — call '
@@ -89,50 +89,50 @@ void main() {
     expect(sl.isRegistered<PreferencesService>(), isFalse);
     await tester.pumpWidget(host(nsfw: false));
     expect(tester.takeException(), isNull);
-    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsNothing);
   });
 
   testWidgets('a widget whose flag flips false → true blurs on the flip — '
       'the deferred lookup must not strand the overlay', (tester) async {
     await setUpServices();
     await tester.pumpWidget(host(nsfw: false, contentId: 'artwork-a'));
-    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsNothing);
 
     // Same slot, same artwork, now flagged (e.g. a moderation update landed).
     await tester.pumpWidget(host(nsfw: true, contentId: 'artwork-a'));
     await tester.pumpAndSettle();
-    expect(find.byType(BackdropFilter), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
 
     // The prefs subscription must be live too: flipping the setting on
     // un-blurs without a parent rebuild.
     await prefs.setShowNsfw(true);
     await tester.pump();
-    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsNothing);
   });
 
   testWidgets('flagged artwork is blurred until revealed; a compact tile '
       'reveals on tap', (tester) async {
     await setUpServices();
     await tester.pumpWidget(host(nsfw: true));
-    expect(find.byType(BackdropFilter), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
 
     // Tap anywhere on the compact overlay = reveal (one-off peek).
     await tester.tap(find.byType(NsfwObscured));
     await tester.pumpAndSettle();
-    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsNothing);
   });
 
   testWidgets('flagged artwork is not blurred when show-NSFW is on, and '
       're-blurs when the setting turns off', (tester) async {
     await setUpServices(showNsfw: true);
     await tester.pumpWidget(host(nsfw: true));
-    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsNothing);
 
     // Switching the setting off must re-blur — otherwise flipping the
     // preference would leave already-visible NSFW artwork exposed.
     await prefs.setShowNsfw(false);
     await tester.pump();
-    expect(find.byType(BackdropFilter), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
   });
 
   testWidgets('wide overlay reveals via the button, not the scrim — a '
@@ -144,30 +144,30 @@ void main() {
     // Tapping the scrim (not the button) is absorbed and does NOT reveal.
     await tester.tapAt(tester.getTopLeft(find.byType(NsfwObscured)));
     await tester.pumpAndSettle();
-    expect(find.byType(BackdropFilter), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
 
     await tester.tap(find.text('Reveal artwork'));
     await tester.pumpAndSettle();
-    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsNothing);
   });
 
   testWidgets('a recycled slot re-blurs when contentId swaps — a prior '
       'reveal must not leak onto a different artwork', (tester) async {
     await setUpServices();
     await tester.pumpWidget(host(nsfw: true, contentId: 'artwork-a'));
-    expect(find.byType(BackdropFilter), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
 
     // Reveal artwork A (compact tile: tap anywhere).
     await tester.tap(find.byType(NsfwObscured));
     await tester.pumpAndSettle();
-    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsNothing);
 
     // The keyless slot now hosts a *different* NSFW artwork (e.g. after a
     // refresh/filter/pagination). Widget.canUpdate reuses the same State, so
     // without the contentId reset artwork B would render unblurred.
     await tester.pumpWidget(host(nsfw: true, contentId: 'artwork-b'));
     await tester.pumpAndSettle();
-    expect(find.byType(BackdropFilter), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
   });
 
   testWidgets('a plain rebuild with the same contentId keeps the reveal — '
@@ -179,12 +179,12 @@ void main() {
 
     await tester.tap(find.byType(NsfwObscured));
     await tester.pumpAndSettle();
-    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsNothing);
 
     // Same artwork, rebuilt (e.g. parent setState). The peek must survive.
     await tester.pumpWidget(host(nsfw: true, contentId: 'artwork-a'));
     await tester.pumpAndSettle();
-    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsNothing);
   });
 
   testWidgets('moderation-locked account cannot reveal', (tester) async {
@@ -196,7 +196,7 @@ void main() {
 
     await tester.tap(find.byType(NsfwObscured));
     await tester.pumpAndSettle();
-    expect(find.byType(BackdropFilter), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
   });
 
   testWidgets('first reveal opens the one-time warning sheet and marks it '
@@ -246,7 +246,7 @@ void main() {
       await tester.tap(find.byType(NsfwObscured));
       await tester.pumpAndSettle();
       expect(find.text('live'), findsOneWidget);
-      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.byType(ImageFiltered), findsNothing);
     });
 
     testWidgets('an unflagged artwork builds unobscured without '

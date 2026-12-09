@@ -110,16 +110,44 @@ class PlatformSocialIdentityProvider implements SocialIdentityProvider {
     };
   }
 
-  /// `initialize` must run exactly once per process before any other call.
-  Future<void> _ensureGoogle() => _googleInit ??= GoogleSignIn.instance
-      .initialize(
-        clientId: Platform.isIOS ? Config.googleIosClientId : null,
+  /// Overrides whether each Google request carries a fresh nonce, which is
+  /// otherwise decided by the platform. Reset it in `tearDown`.
+  @visibleForTesting
+  static bool? debugFreshGoogleNonce;
+
+  /// Android's Credential Manager answers a repeated Google sign-in with the
+  /// ID token it already issued, for as long as that token is valid (about
+  /// an hour). The backend accepts an ID token once, and only within minutes
+  /// of its issue, so after any sign-in that failed past `open` every retry
+  /// would send a spent token and be refused. A token has to carry the nonce
+  /// it was requested with, so a fresh nonce on every request makes the
+  /// provider issue a new token each time. The backend does not read the
+  /// nonce: it is only there to defeat that cache.
+  bool get _freshGoogleNonce => debugFreshGoogleNonce ?? Platform.isAndroid;
+
+  /// `initialize` must run before any other call. Where every request needs
+  /// a fresh nonce it runs again before each one, which on Android only
+  /// replaces the parameters the next request is made with; elsewhere it runs
+  /// once per process.
+  Future<void> _ensureGoogle() {
+    if (_freshGoogleNonce) {
+      return GoogleSignIn.instance.initialize(
         serverClientId: Config.googleServerClientId,
-      )
-      .catchError((Object e) {
-        _googleInit = null;
-        throw e;
-      });
+        nonce: SocialVaultCrypto.base64UrlNoPad(
+          SocialVaultCrypto.randomBytes(16),
+        ),
+      );
+    }
+    return _googleInit ??= GoogleSignIn.instance
+        .initialize(
+          clientId: Platform.isIOS ? Config.googleIosClientId : null,
+          serverClientId: Config.googleServerClientId,
+        )
+        .catchError((Object e) {
+          _googleInit = null;
+          throw e;
+        });
+  }
 
   Future<String?> _google({
     required bool silent,

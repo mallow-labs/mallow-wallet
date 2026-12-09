@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -5,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:mallow_api/mallow_api.dart' as api;
 
+import '../../../core/services/deep_link_handler_registry.dart';
 import '../../../core/services/preferences_service.dart';
 import '../../../core/services/push_notification_service.dart';
 import '../../../core/utils/price_formatter.dart';
@@ -13,11 +16,13 @@ import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/utils/address_utils.dart';
 import '../../../shared/utils/notification_link.dart';
 import '../../../shared/utils/time_utils.dart';
+import '../../../shared/widgets/mallow_network_image.dart';
 import '../../../shared/widgets/mallow_refresh_indicator.dart';
 import '../../../shared/widgets/mallow_svg_icon.dart';
 import '../../../shared/widgets/permission_disclosure.dart';
 import '../../../shared/widgets/state_viewer.dart';
 import '../../../shared/widgets/tap_target_expander.dart';
+import '../../activity/services/received_transfer_opener.dart';
 import '../services/notifications_bloc.dart';
 
 part 'notifications_screen/push_notification_banner.dart';
@@ -170,8 +175,10 @@ class _NotificationsViewState extends State<_NotificationsView> {
       ),
       child: MallowRefreshIndicator(
         onRefresh: () async {
-          context.read<NotificationsBloc>().add(
-            const NotificationsEvent.refresh(),
+          final bloc = context.read<NotificationsBloc>();
+          bloc.add(const NotificationsEvent.refresh());
+          await bloc.stream.firstWhere(
+            (s) => s is! NotificationsLoaded || !s.isRefreshing,
           );
         },
         child: CustomScrollView(
@@ -230,6 +237,10 @@ class _NotificationsViewState extends State<_NotificationsView> {
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 sliver: SliverList.separated(
                   itemCount: notifications.length,
+                  // A received artwork's row holds an image; a row kept alive
+                  // off screen would keep its decoded bitmap with it.
+                  addAutomaticKeepAlives: false,
+                  addRepaintBoundaries: false,
                   separatorBuilder: (context, _) => Padding(
                     padding: const EdgeInsets.symmetric(vertical: 24),
                     child: Divider(

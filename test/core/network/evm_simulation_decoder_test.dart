@@ -6,7 +6,7 @@ import 'package:mallow_wallet/core/network/evm_transfer_core.dart';
 /// These tests guard the EVM transfer safety gate, not a parser.
 ///
 /// The gate exists because the *backend* builds our EVM calldata
-/// (`POST /v2/tx/assets/transfer`). If that calldata were ever wrong — a bug, a
+/// (`POST /v3/tx/assets/transfer`). If that calldata were ever wrong — a bug, a
 /// compromise — the simulation is the last thing standing between the user and a
 /// signature that moves the wrong asset or hands an attacker an approval. The
 /// decoder feeds that gate. A decoding hole is therefore a security hole, which

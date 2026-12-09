@@ -5,7 +5,7 @@ import 'create_asset.dart' show TokenStandard;
 part 'edit_nft_v2.freezed.dart';
 part 'edit_nft_v2.g.dart';
 
-/// Wire format for the Rust v2 tx routes (`POST /v2/tx/nft/{mint,edit}`).
+/// Wire format for the Rust v2 tx routes (`POST /v3/tx/nft/{mint,edit}`).
 ///
 /// These mirror the backend's own request structs. It uses
 /// `#[serde(rename_all = "camelCase")]` on every request struct, so the
@@ -167,7 +167,7 @@ enum EditNftV2EditTarget {
   parentCollection,
 }
 
-/// Body for `POST /v2/tx/nft/edit`.
+/// Body for `POST /v3/tx/nft/edit`.
 @freezed
 sealed class EditNftV2Request with _$EditNftV2Request {
   const factory EditNftV2Request({

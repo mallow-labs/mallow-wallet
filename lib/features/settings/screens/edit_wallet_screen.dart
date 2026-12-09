@@ -19,7 +19,6 @@ import '../../../shared/widgets/mallow_section_label.dart';
 import '../../../shared/widgets/mallow_svg_icon.dart';
 import '../../../shared/widgets/social_provider_icon.dart';
 import '../../../shared/widgets/tap_target_expander.dart';
-import '../../accounts/services/account_wallet_bloc.dart';
 import '../../home/widgets/drawer_signal.dart';
 import '../../seed_vault/widgets/manage_in_seed_vault_row.dart';
 import '../widgets/settings_page_scaffold.dart';
@@ -87,7 +86,6 @@ class _EditWalletScreenState extends State<EditWalletScreen> {
 
     await sl<WalletRepository>().renameWallet(widget.walletId, newName);
     if (!mounted) return;
-    sl<AccountWalletBloc>().add(const AccountWalletEvent.load());
     DrawerSignal.reloadDrawerOnReturn = true;
     context.pop();
   }
@@ -245,7 +243,6 @@ class _EditWalletScreenState extends State<EditWalletScreen> {
         // re-auth).
         await sl<WalletManager>().switchWalletById(replacementId);
         if (!mounted) return;
-        sl<AccountWalletBloc>().add(const AccountWalletEvent.load());
         context.pop();
       }
     } finally {

@@ -113,6 +113,40 @@ void main() {
     expect(registry.sessionEverReady, isTrue);
   });
 
+  testWidgets('a held screen is released once, with a run for who waited', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    runnerKey.currentState!.markReady();
+    await tester.pump();
+    ran.clear();
+    final first = Object();
+    final second = Object();
+
+    registry
+      ..holdScreen(first)
+      ..holdScreen(first)
+      ..holdScreen(second);
+    expect(registry.screenHeld, isTrue);
+    registry.releaseScreen(first);
+    await tester.pump();
+    expect(registry.screenHeld, isTrue);
+    expect(ran, isEmpty);
+    registry.releaseScreen(second);
+    await tester.pump();
+    expect(registry.screenHeld, isFalse);
+    expect(ran, [PostSessionTrigger.requested]);
+
+    registry.releaseScreen(second);
+    await tester.pump();
+    expect(ran, hasLength(1), reason: 'there was no hold to release');
+
+    registry
+      ..holdScreen(first)
+      ..reset();
+    expect(registry.screenHeld, isFalse);
+  });
+
   testWidgets('a run requested before any session is ready waits for one', (
     tester,
   ) async {

@@ -102,6 +102,14 @@ your cache in front of it.
 → [backend.md → Dependencies](backend.md#dependencies) and
 [security.md → Website requests (WalletConnect)](security.md#website-requests-walletconnect).
 
+## App attestation
+
+| Variable | Controls | Required? | Where a value comes from |
+|---|---|---|---|
+| `PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER` | The Google Cloud project **number** (digits, not the project id) that Android's Play Integrity requests are made for, when a backend action asks for a proof that the request comes from an unmodified build on a real device. iOS uses App Attest, which needs no variable. | Optional; Android only. Unset, Android never attests: such an action gets no proof, and the backend alone decides what that means. Nothing else is affected. | Google Cloud console: a project with the Play Integrity API enabled, linked to the app in the Play Console (App integrity). The backend that verifies the tokens must decrypt them for the same project. |
+
+→ [security.md → App attestation](security.md#app-attestation--proving-the-request-comes-from-this-app).
+
 ## Telemetry
 
 | Variable | Controls | Required? | Where a value comes from |

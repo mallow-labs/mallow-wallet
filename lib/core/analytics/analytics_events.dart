@@ -69,8 +69,9 @@ abstract final class AnalyticsEvent {
   static const analyticsDisabled = 'Analytics Disabled';
 }
 
-/// Property keys. snake_case. (Mixpanel `$`-prefixed reserved keys — `$os`,
-/// `$insert_id`, etc. — are stamped by the backend or the service, not here.)
+/// Property keys. snake_case. (The `$`-prefixed keys — `$os`, `$insert_id`,
+/// etc., named after Mixpanel's reserved keys because the stored history uses
+/// them — are stamped by the backend or the service, not here.)
 abstract final class AnalyticsProp {
   static const chain = 'chain';
   static const assetKind = 'asset_kind';

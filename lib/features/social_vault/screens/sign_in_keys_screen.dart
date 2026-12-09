@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 
 import 'package:collection/collection.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mallow_api/mallow_api.dart' as api;
@@ -22,18 +23,27 @@ import '../../../shared/widgets/app_snack_bar.dart';
 import '../../../shared/widgets/choice_sheet.dart';
 import '../../../shared/widgets/confirm_sheet.dart';
 import '../../../shared/widgets/mallow_button.dart';
+import '../../../shared/widgets/mallow_sheet.dart';
 import '../../../shared/widgets/mallow_svg_icon.dart';
+import '../../../shared/widgets/sheet_drag_handle.dart';
 import '../../../shared/utils/social_wallet_copy.dart';
 import '../../../shared/widgets/social_provider_icon.dart';
+import '../../../shared/widgets/tappable.dart';
 import '../../settings/widgets/settings_page_scaffold.dart';
 import '../services/social_vault_attention.dart';
 import '../widgets/rename_sign_in_key_sheet.dart';
+import '../widgets/sign_in_keys_help_sheet.dart';
 import '../widgets/social_vault_notices.dart';
 
 /// "Sign-in keys": the slots that open each Google or Apple wallet's social
 /// vault — the platform backup of each device and any passkeys — with ways
 /// to add a passkey, rename one and remove a key. The last key cannot be
 /// removed: the vault would then open nowhere.
+///
+/// The screen itself says little: each wallet's keys in one card, one
+/// sentence under them, and a link to "How sign-in keys work"
+/// (`showSignInKeysHelpSheet`), which holds what a device backup can and
+/// cannot do. A key's rename and remove are behind its "More" button.
 ///
 /// A wallet from the older sign-in (`Account.isLegacySocial`) has no vault
 /// and so no keys here. It is still listed, with its marked icon and the
@@ -83,6 +93,11 @@ class _SignInKeysScreenState extends State<SignInKeysScreen> {
 
   late final ValueNotifier<PlatformBackupStatus> _backupStatus;
 
+  /// The tap on the "How sign-in keys work" link, which is part of a
+  /// sentence and so has no widget of its own.
+  late final TapGestureRecognizer _helpTap = TapGestureRecognizer()
+    ..onTap = _showHelp;
+
   void _onBackupChanged() {
     if (mounted) setState(() {});
   }
@@ -90,6 +105,7 @@ class _SignInKeysScreenState extends State<SignInKeysScreen> {
   @override
   void dispose() {
     _backupStatus.removeListener(_onBackupChanged);
+    _helpTap.dispose();
     super.dispose();
   }
 
@@ -543,6 +559,18 @@ class _SignInKeysScreenState extends State<SignInKeysScreen> {
       'changed on another device. Sign in again with ${wallet.providerName} '
       'to manage them here.';
 
+  /// Whether this device can sign for [wallet]'s vault, and so manage it.
+  static bool _manageable(_WalletKeys wallet) =>
+      wallet.cached?.vault != null && wallet.hasDataKey;
+
+  void _showHelp() {
+    showSignInKeysHelpSheet(
+      context,
+      ios: Platform.isIOS,
+      paused: _wallets.any((w) => _backup.pausedVaultIds.contains(w.vaultId)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return SettingsPageScaffold(
@@ -551,65 +579,142 @@ class _SignInKeysScreenState extends State<SignInKeysScreen> {
           ? const SizedBox.shrink()
           : _wallets.isEmpty
           ? _note(context, 'No Google or Apple wallets on this device.')
-          : ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-              children: [
-                if (_wallets.any(
-                  (w) => _backup.pausedVaultIds.contains(w.vaultId),
-                )) ...[
-                  _pausedNotice(context),
-                  const SizedBox(height: 24),
-                ],
-                for (final wallet in _wallets) ...[
-                  _walletSection(context, wallet),
-                  const SizedBox(height: 32),
-                ],
-                // True of a wallet with sign-in keys only, so it is not shown
-                // when every wallet listed is one from the older sign-in.
-                if (_wallets.any((w) => w.vaultId != null))
-                  Text(
-                    'A wallet with sign-in keys opens with your Google or '
-                    'Apple sign-in plus one of those keys. mallow stores only '
-                    'an encrypted copy it cannot open. Without a passkey it '
-                    'opens only where a device backup reaches, never on the '
-                    'web. If you lose access to the Google or Apple account '
-                    'itself, only its exported recovery phrase brings the '
-                    'wallet back — see Show secrets.',
-                    style: MallowTheme.uiCaption.copyWith(
-                      color: context.mallowColors.textSecondary,
-                    ),
-                  ),
-              ],
-            ),
+          : _list(context),
     );
   }
 
-  Widget _walletSection(BuildContext context, _WalletKeys wallet) {
+  Widget _list(BuildContext context) {
+    // With one backup on the screen, its delete action sits at the foot of
+    // the page, away from the keys. With several, each wallet carries its
+    // own, so there is no doubt which backup it deletes.
+    final manageable = _wallets.where(_manageable).toList();
+    final only = manageable.length == 1 ? manageable.single : null;
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          sliver: SliverList.list(
+            children: [
+              if (_wallets.any(
+                (w) => _backup.pausedVaultIds.contains(w.vaultId),
+              )) ...[
+                _pausedNotice(context),
+                const SizedBox(height: 24),
+              ],
+              for (final (index, wallet) in _wallets.indexed) ...[
+                if (index > 0) const SizedBox(height: 28),
+                _walletSection(context, wallet, showDelete: only == null),
+              ],
+              // True of a wallet with sign-in keys only, so it is not shown
+              // when every wallet listed is one from the older sign-in.
+              if (_wallets.any((w) => w.vaultId != null)) ...[
+                const SizedBox(height: 16),
+                _helpLine(context),
+              ],
+            ],
+          ),
+        ),
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
+              child: only == null
+                  ? const SizedBox.shrink()
+                  : _deleteButton(context, only),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The one sentence the screen keeps, and the way to the rest of it.
+  Widget _helpLine(BuildContext context) {
+    final colors = context.mallowColors;
+    final providers = _wallets
+        .where((w) => w.vaultId != null)
+        .map((w) => w.providerName)
+        .toSet();
+    final signIn = providers.length == 1 ? providers.single : 'Google or Apple';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Text.rich(
+        TextSpan(
+          text:
+              'Your wallet opens with your $signIn sign-in plus one of these '
+              'keys. ',
+          children: [
+            TextSpan(
+              text: signInKeysHelpTitle,
+              style: TextStyle(color: colors.accent),
+              recognizer: _helpTap,
+            ),
+          ],
+        ),
+        style: MallowTheme.uiMeta.copyWith(
+          color: colors.textSecondary,
+          height: 1.45,
+        ),
+      ),
+    );
+  }
+
+  Widget _deleteButton(BuildContext context, _WalletKeys wallet) =>
+      MallowButton(
+        label: 'Delete wallet backup',
+        variant: MallowButtonVariant.text,
+        foregroundColor: context.mallowColors.error,
+        isFullWidth: true,
+        enabled: !_busy,
+        onPressed: () => _deleteBackup(wallet),
+      );
+
+  Widget _walletSection(
+    BuildContext context,
+    _WalletKeys wallet, {
+    required bool showDelete,
+  }) {
     final colors = context.mallowColors;
     final email = wallet.cached?.emailHint;
     final children = <Widget>[
-      Row(
-        children: [
-          SocialProviderIcon(
-            provider: wallet.provider,
-            legacy: wallet.account.isLegacySocial,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              wallet.account.name,
-              style: MallowTheme.uiBody.copyWith(color: colors.textPrimary),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Row(
+          children: [
+            SocialProviderIcon(
+              provider: wallet.provider,
+              legacy: wallet.account.isLegacySocial,
             ),
-          ),
-        ],
-      ),
-      if (email != null) ...[
-        const SizedBox(height: 4),
-        Text(
-          email,
-          style: MallowTheme.uiMeta.copyWith(color: colors.textSecondary),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    wallet.account.name,
+                    style: MallowTheme.uiBody.copyWith(
+                      color: colors.textPrimary,
+                    ),
+                  ),
+                  if (email != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      email,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MallowTheme.uiMeta.copyWith(
+                        color: colors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
       const SizedBox(height: 12),
     ];
 
@@ -650,87 +755,46 @@ class _SignInKeysScreenState extends State<SignInKeysScreen> {
     }
 
     final removable = wallet.hasDataKey && vault.slots.length > 1;
-    for (final slot in vault.slots) {
-      final isPasskey = slot.kind == api.SocialVaultSlotKind.passkeyPrf;
-      final thisDevice = wallet.localPlatformSlotIds.contains(slot.slotId);
-      children.add(
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Row(
-            children: [
-              MallowSvgIcon(
-                isPasskey ? 'assets/icons/key.svg' : 'assets/icons/shield.svg',
-                width: 22,
-                height: 22,
-                color: colors.textPrimary,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // The name is its owner's text: one line, cut to the row.
-                    Text(
-                      signInKeyTitle(slot),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: MallowTheme.uiBody,
-                    ),
-                    Text(
-                      signInKeyKind(
-                        slot,
-                        onThisDevice: thisDevice,
-                        cloudBacked:
-                            Platform.isAndroid && thisDevice && !isPasskey
-                            ? _backup.isCloudBacked(vault.vaultId, slot.slotId)
-                            : null,
-                      ),
-                      style: MallowTheme.uiMeta.copyWith(
-                        color: colors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              // A passkey's label is the owner's to choose. A device backup's
-              // is written by the app and says which device made it.
-              if (isPasskey && wallet.hasDataKey)
-                IconButton(
-                  tooltip: 'Rename',
-                  onPressed: _busy ? null : () => _rename(wallet, slot),
-                  icon: MallowSvgIcon(
-                    'assets/icons/pencil.svg',
-                    width: 20,
-                    height: 20,
-                    color: colors.textSecondary,
-                  ),
-                ),
-              if (removable)
-                IconButton(
-                  tooltip: 'Remove',
-                  onPressed: _busy ? null : () => _remove(wallet, slot),
-                  icon: MallowSvgIcon(
-                    'assets/icons/trash.svg',
-                    width: 20,
-                    height: 20,
-                    color: colors.textSecondary,
-                  ),
-                ),
-            ],
-          ),
+    final rows = <Widget>[
+      for (final slot in vault.slots)
+        _keyRow(context, wallet, vault, slot, removable: removable),
+      if (wallet.hasDataKey && _passkeysHere) _addPasskeyRow(context, wallet),
+    ];
+    children.add(
+      DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors.bgSurface,
+          borderRadius: BorderRadius.circular(MallowTheme.popupRadius),
         ),
-      );
-    }
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (index, row) in rows.indexed) ...[
+              if (index > 0)
+                Padding(
+                  padding: const EdgeInsets.only(left: 50),
+                  child: Divider(
+                    height: 1,
+                    thickness: 1,
+                    color: colors.dividerLight,
+                  ),
+                ),
+              row,
+            ],
+          ],
+        ),
+      ),
+    );
 
     final hasPasskey = vault.slots.any(
       (s) => s.kind == api.SocialVaultSlotKind.passkeyPrf,
     );
-    children.add(const SizedBox(height: 12));
     if (wallet.hasDataKey && _backup.exposedVaultIds.contains(vault.vaultId)) {
       // This phone's backup held a key of this wallet while it was not
       // end-to-end encrypted. Stays until the keys are replaced or the
       // advice is dismissed.
       children.addAll([
+        const SizedBox(height: 16),
         _paragraph(context, backupWasUnprotectedMessage),
         const SizedBox(height: 12),
         MallowButton(
@@ -747,31 +811,22 @@ class _SignInKeysScreenState extends State<SignInKeysScreen> {
           onPressed: () =>
               _run(() => _vaults.dismissBackupExposure(vault.vaultId)),
         ),
-        const SizedBox(height: 12),
       ]);
     }
     if (!wallet.hasDataKey) {
-      children.add(
+      children.addAll([
+        const SizedBox(height: 12),
         _paragraph(
           context,
           'Sign in again with ${wallet.providerName} on this device to manage '
           'these keys.',
         ),
-      );
-    } else if (_passkeysHere) {
-      children.add(
-        MallowButton(
-          label: 'Add a passkey',
-          variant: MallowButtonVariant.secondary,
-          isFullWidth: true,
-          isLoading: _busy,
-          onPressed: () => _addPasskey(wallet),
-        ),
-      );
-    } else if (!hasPasskey) {
+      ]);
+    } else if (!_passkeysHere && !hasPasskey) {
       // iOS 16 and 17 can create passkeys but cannot evaluate the PRF
       // extension the vault needs, so no passkey can be added from here.
-      children.add(
+      children.addAll([
+        const SizedBox(height: 12),
         _paragraph(
           context,
           Platform.isIOS
@@ -781,7 +836,7 @@ class _SignInKeysScreenState extends State<SignInKeysScreen> {
               : 'This device cannot use passkeys. To open this wallet on the '
                     'web, add a passkey from a device that can.',
         ),
-      );
+      ]);
       if (!sl<PreferencesService>().socialVaultPlatformOnlyAcknowledged
           .contains(vault.vaultId)) {
         children.addAll([
@@ -798,35 +853,159 @@ class _SignInKeysScreenState extends State<SignInKeysScreen> {
         ]);
       }
     }
-    if (vault.slots.any((s) => s.kind == api.SocialVaultSlotKind.platform)) {
+    if (showDelete && wallet.hasDataKey) {
       children.addAll([
-        const SizedBox(height: 12),
-        _paragraph(
-          context,
-          platformBackupCaveat(
-            ios: Platform.isIOS,
-            paused: _backup.pausedVaultIds.contains(vault.vaultId),
-          ),
-        ),
-      ]);
-    }
-    if (wallet.hasDataKey) {
-      children.addAll([
-        const SizedBox(height: 12),
-        MallowButton(
-          label: 'Delete wallet backup',
-          variant: MallowButtonVariant.text,
-          foregroundColor: colors.error,
-          isFullWidth: true,
-          enabled: !_busy,
-          onPressed: () => _deleteBackup(wallet),
-        ),
+        const SizedBox(height: 4),
+        _deleteButton(context, wallet),
       ]);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: children,
     );
+  }
+
+  /// One sign-in key: what it is, and one button for what can be done to it.
+  Widget _keyRow(
+    BuildContext context,
+    _WalletKeys wallet,
+    api.SocialVault vault,
+    api.SocialVaultSlot slot, {
+    required bool removable,
+  }) {
+    final colors = context.mallowColors;
+    final isPasskey = slot.kind == api.SocialVaultSlotKind.passkeyPrf;
+    final thisDevice = wallet.localPlatformSlotIds.contains(slot.slotId);
+    final text = signInKeyRowText(
+      slot,
+      onThisDevice: thisDevice,
+      cloudBacked: Platform.isAndroid && thisDevice && !isPasskey
+          ? _backup.isCloudBacked(vault.vaultId, slot.slotId)
+          : null,
+    );
+    // A passkey's label is the owner's to choose. A device backup's is
+    // written by the app and says which device made it.
+    final renamable = isPasskey && wallet.hasDataKey;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 64),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 16, right: 4),
+        child: Row(
+          children: [
+            MallowSvgIcon(
+              isPasskey ? 'assets/icons/key.svg' : 'assets/icons/shield.svg',
+              width: 22,
+              height: 22,
+              color: colors.textPrimary,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // The name is its owner's text: one line, cut to the row.
+                  Text(
+                    text.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: MallowTheme.uiBody,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    text.kind,
+                    style: MallowTheme.uiMeta.copyWith(
+                      color: colors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (renamable || removable)
+              IconButton(
+                tooltip: 'More',
+                onPressed: _busy
+                    ? null
+                    : () => _openKeyMenu(
+                        wallet,
+                        slot,
+                        title: text.title,
+                        renamable: renamable,
+                        removable: removable,
+                      ),
+                icon: MallowSvgIcon(
+                  'assets/icons/dots_horizontal.svg',
+                  width: 20,
+                  height: 20,
+                  color: colors.textSecondary,
+                ),
+              )
+            else
+              const SizedBox(width: 12),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _addPasskeyRow(BuildContext context, _WalletKeys wallet) {
+    final accent = context.mallowColors.accent;
+    return Tappable(
+      onTap: _busy ? null : () => _addPasskey(wallet),
+      semanticLabel: 'Add a passkey',
+      child: Opacity(
+        opacity: _busy ? 0.5 : 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 56),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                MallowSvgIcon(
+                  'assets/icons/plus.svg',
+                  width: 22,
+                  height: 22,
+                  color: accent,
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  'Add a passkey',
+                  style: MallowTheme.uiBody.copyWith(color: accent),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// What can be done to [slot], as a sheet: rename a passkey, remove a key.
+  Future<void> _openKeyMenu(
+    _WalletKeys wallet,
+    api.SocialVaultSlot slot, {
+    required String title,
+    required bool renamable,
+    required bool removable,
+  }) async {
+    final action = await showMallowSheet<_KeyAction>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _KeyMenuSheet(
+        title: title,
+        renamable: renamable,
+        removable: removable,
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case _KeyAction.rename:
+        await _rename(wallet, slot);
+      case _KeyAction.remove:
+        await _remove(wallet, slot);
+      case null:
+        break;
+    }
   }
 
   /// The same words as the Home banner, for the same state: the phone has no
@@ -954,31 +1133,143 @@ String signInKeyKind(
   return switch (cloudBacked) {
     true => 'Device backup · in this phone’s encrypted Google backup',
     false => 'On this phone only · not in a backup',
-    null => 'Device backup · available on this device',
+    null => 'Device backup · on this device',
   };
 }
 
-/// What a platform backup key can and cannot do, said plainly: it is not a
-/// general-purpose backup.
+/// The words the app starts a device backup's label with: where the entry
+/// was made, then the device's name (`iCloud Keychain · iPhone`).
+const _iCloudLabel = 'iCloud Keychain';
+const _androidLabel = 'Android phone';
+
+/// The two lines of a sign-in key's row: its name, then [signInKeyKind].
 ///
-/// [paused] (Android): the phone has no screen lock, so its key is out of
-/// the backup — and the caveat says that instead of describing a backup the
-/// key is not in.
-///
-/// On iOS the entries live in iCloud Keychain, which every device signed in
-/// to the Apple ID reads — so they are not one key per device, whatever
-/// their labels say, and removing one here does not take a lost device's
-/// access away. Removing the device from the Apple ID does.
-String platformBackupCaveat({required bool ios, bool paused = false}) => ios
-    ? 'A device backup key lives in iCloud Keychain. It reopens this wallet '
-          'after a reinstall, and on your other Apple devices only while '
-          'iCloud Keychain is turned on for this Apple ID. Every device '
-          'signed in to the same Apple ID can read these keys, so removing '
-          'one here does not lock out a lost device: remove that device from '
-          'your Apple ID instead.'
-    : paused
-    ? backupPausedMessage
-    : 'A device backup key lives in Google’s backup for this phone. Google '
-          'restores it only while setting up a new Android phone from this '
-          'one’s backup, not later, and the app can still reopen the wallet '
-          'here after a reinstall.';
+/// A device backup the app labelled `<where> · <device>` is listed by its
+/// device, which is what tells two of them apart; an iCloud Keychain one
+/// says so on its second line, where the kind of key is. Any other label,
+/// a passkey's included, is shown as it is.
+({String title, String kind}) signInKeyRowText(
+  api.SocialVaultSlot slot, {
+  required bool onThisDevice,
+  bool? cloudBacked,
+}) {
+  final title = signInKeyTitle(slot);
+  final kind = signInKeyKind(
+    slot,
+    onThisDevice: onThisDevice,
+    cloudBacked: cloudBacked,
+  );
+  if (slot.kind != api.SocialVaultSlotKind.platform) {
+    return (title: title, kind: kind);
+  }
+  for (final where in const [_iCloudLabel, _androidLabel]) {
+    final prefix = '$where · ';
+    if (title.length > prefix.length && title.startsWith(prefix)) {
+      return (
+        title: title.substring(prefix.length),
+        kind: where == _iCloudLabel ? 'Device backup · $_iCloudLabel' : kind,
+      );
+    }
+  }
+  return (title: title, kind: kind);
+}
+
+enum _KeyAction { rename, remove }
+
+/// The actions of one sign-in key, under its name.
+class _KeyMenuSheet extends StatelessWidget {
+  const _KeyMenuSheet({
+    required this.title,
+    required this.renamable,
+    required this.removable,
+  });
+
+  final String title;
+  final bool renamable;
+  final bool removable;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.mallowColors;
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.bgSurface,
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(MallowTheme.popupRadius),
+        ),
+      ),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: sheetBottomInset(context)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SheetDragHandle(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                MallowTheme.spacing20,
+                4,
+                MallowTheme.spacing20,
+                MallowTheme.spacingSm,
+              ),
+              // The name is its owner's text: one line, cut to the sheet.
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: MallowTheme.uiMeta.copyWith(color: colors.textSecondary),
+              ),
+            ),
+            if (renamable)
+              _KeyMenuRow(
+                label: 'Rename',
+                icon: 'assets/icons/pencil.svg',
+                color: colors.textPrimary,
+                action: _KeyAction.rename,
+              ),
+            if (removable)
+              _KeyMenuRow(
+                label: 'Remove',
+                icon: 'assets/icons/trash.svg',
+                color: colors.error,
+                action: _KeyAction.remove,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _KeyMenuRow extends StatelessWidget {
+  const _KeyMenuRow({
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.action,
+  });
+
+  final String label;
+  final String icon;
+  final Color color;
+  final _KeyAction action;
+
+  @override
+  Widget build(BuildContext context) => Tappable(
+    onTap: () => Navigator.of(context).pop(action),
+    semanticLabel: label,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: MallowTheme.spacing20,
+        vertical: 14,
+      ),
+      child: Row(
+        children: [
+          MallowSvgIcon(icon, width: 24, height: 24, color: color),
+          const SizedBox(width: MallowTheme.spacingMd),
+          Text(label, style: MallowTheme.uiBody.copyWith(color: color)),
+        ],
+      ),
+    ),
+  );
+}

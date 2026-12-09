@@ -292,6 +292,7 @@ class _ArtworkContainer extends StatelessWidget {
         child: MallowNetworkImage(
           imageUrl: item.imageUrl,
           logicalSize: 400,
+          cdnFit: 'inside',
           fit: BoxFit.contain,
         ),
       ),
@@ -369,6 +370,99 @@ class _ProgressBar extends StatelessWidget {
   final int intervalSeconds;
   final MallowColors colors;
 
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        RepaintBoundary(
+          child: AnimatedBuilder(
+            animation: progress,
+            builder: (context, _) {
+              return SizedBox(
+                height: 2,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ColoredBox(color: colors.surfaceMuted),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: FractionallySizedBox(
+                        widthFactor: progress.value.clamp(0.0, 1.0),
+                        heightFactor: 1,
+                        child: ColoredBox(color: colors.accent),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: MallowTheme.spacingSm),
+        _ProgressTimeLabels(
+          progress: progress,
+          intervalSeconds: intervalSeconds,
+          colors: colors,
+        ),
+      ],
+    );
+  }
+}
+
+/// Elapsed / remaining seconds labels that only rebuild when the rounded second
+/// changes instead of on every vsync tick of the linear progress animation.
+class _ProgressTimeLabels extends StatefulWidget {
+  const _ProgressTimeLabels({
+    required this.progress,
+    required this.intervalSeconds,
+    required this.colors,
+  });
+
+  final AnimationController progress;
+  final int intervalSeconds;
+  final MallowColors colors;
+
+  @override
+  State<_ProgressTimeLabels> createState() => _ProgressTimeLabelsState();
+}
+
+class _ProgressTimeLabelsState extends State<_ProgressTimeLabels> {
+  late int _elapsed;
+
+  @override
+  void initState() {
+    super.initState();
+    _elapsed = _computeElapsed();
+    widget.progress.addListener(_onTick);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ProgressTimeLabels oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.progress != widget.progress) {
+      oldWidget.progress.removeListener(_onTick);
+      widget.progress.addListener(_onTick);
+    }
+    _elapsed = _computeElapsed();
+  }
+
+  @override
+  void dispose() {
+    widget.progress.removeListener(_onTick);
+    super.dispose();
+  }
+
+  int _computeElapsed() =>
+      (widget.intervalSeconds * widget.progress.value).round();
+
+  void _onTick() {
+    final next = _computeElapsed();
+    if (next != _elapsed && mounted) {
+      setState(() => _elapsed = next);
+    }
+  }
+
   String _format(int seconds) {
     final m = seconds ~/ 60;
     final s = seconds % 60;
@@ -377,56 +471,15 @@ class _ProgressBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final remaining = widget.intervalSeconds - _elapsed;
+    final style = MallowTheme.uiCaption.copyWith(
+      color: widget.colors.textPrimary,
+    );
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        AnimatedBuilder(
-          animation: progress,
-          builder: (context, _) {
-            return SizedBox(
-              height: 2,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  ColoredBox(color: colors.surfaceMuted),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: FractionallySizedBox(
-                      widthFactor: progress.value.clamp(0.0, 1.0),
-                      heightFactor: 1,
-                      child: ColoredBox(color: colors.accent),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: MallowTheme.spacingSm),
-        AnimatedBuilder(
-          animation: progress,
-          builder: (context, _) {
-            final elapsed = (intervalSeconds * progress.value).round();
-            final remaining = intervalSeconds - elapsed;
-            return Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  _format(elapsed),
-                  style: MallowTheme.uiCaption.copyWith(
-                    color: colors.textPrimary,
-                  ),
-                ),
-                Text(
-                  '-${_format(remaining)}',
-                  style: MallowTheme.uiCaption.copyWith(
-                    color: colors.textPrimary,
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
+        Text(_format(_elapsed), style: style),
+        Text('-${_format(remaining)}', style: style),
       ],
     );
   }

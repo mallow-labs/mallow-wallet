@@ -6,15 +6,17 @@
 /// (`intent://…#Intent;scheme=mallowwallet;…;end`), which falls back to the
 /// store when the app is missing; that is read as the same plain link.
 ///
-/// Three hosts are never handed over: `auth` is the login redirect, which
+/// Four hosts are never handed over: `auth` is the login redirect, which
 /// belongs to the login SDK; `wc` is a WalletConnect pairing, which the browser
-/// takes itself; and `browser` is the share handoff, which carries a website,
-/// not a wallet command.
+/// takes itself; `browser` is the share handoff, which carries a website,
+/// not a wallet command; and `v1` is a signing link, which is for other apps.
+/// A page in this browser asks through the provider it was given, where the
+/// WebView names its origin; by link it would only report one.
 Uri? browserAppLink(Uri uri) {
   final link = uri.isScheme('intent') ? _fromIntent(uri) : uri;
   if (link == null || !link.isScheme('mallowwallet')) return null;
   if (link.userInfo.isNotEmpty) return null;
-  if (const {'auth', 'wc', 'browser'}.contains(link.host)) return null;
+  if (const {'auth', 'wc', 'browser', 'v1'}.contains(link.host)) return null;
   return link;
 }
 

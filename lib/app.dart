@@ -35,6 +35,7 @@ import 'core/social_vault/social_vault_service.dart';
 import 'core/services/token_price_service.dart';
 import 'core/services/twitter_connect_notifier.dart';
 import 'core/services/wallet_repository.dart';
+import 'core/session/session_manager.dart';
 import 'di.dart';
 import 'features/activity/widgets/pending_tx_resolution_listener.dart';
 import 'features/browser/services/browser_lock.dart';
@@ -314,8 +315,11 @@ class _MallowAppState extends State<MallowApp> with WidgetsBindingObserver {
     sl<SystemStatusService>().start();
 
     // Names for the signing review's program calls. At most one fetch a day;
-    // without a list the review shows addresses alone.
-    sl<ProgramLabelService>().start();
+    // without a list the review shows addresses alone. Defer past first frame
+    // so decoding the persisted cache doesn't stall router startup.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      sl<ProgramLabelService>().start();
+    });
 
     _isInitialized = true;
 
@@ -418,6 +422,10 @@ class _MallowAppState extends State<MallowApp> with WidgetsBindingObserver {
         );
       }
       if (isOnboarding) {
+        // A sign-in that reopened an existing wallet may bring a mallow
+        // profile with it; the session then starts on that profile. A wallet
+        // made just now has none, so there is nothing to look up.
+        if (result.existed) await sl<SessionManager>().adoptImportedProfile();
         authStateNotifier.onWalletCreated();
         router.go(AppRoutes.biometricSetup);
       } else {
@@ -569,172 +577,132 @@ class _AppWithLockScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return BlocBuilder<AppLockBloc, AppLockState>(
-      builder: (context, lockState) {
-        return MaterialApp.router(
-          title: 'mallow',
-          debugShowCheckedModeBanner: false,
-          theme: MallowTheme.lightTheme,
-          darkTheme: MallowTheme.darkTheme,
-          themeMode: themeMode,
-          scrollBehavior: const MallowScrollBehavior(),
-          routerConfig: router,
-          builder: (context, child) {
-            final Widget content;
-            if (lockState is AppLockStateUninitialized) {
-              // While the lock bloc is still resolving its initial
-              // state, never render the routed app — show the splash.
-              // Prevents a one-frame flash of post-auth content on
-              // cold launch.
-              content = const _SplashScreen();
-            } else if (lockState is AppLockStateLocked) {
-              content = Stack(
-                children: [
-                  ?child,
-                  const Positioned.fill(child: LockScreen()),
-                ],
-              );
-            } else {
-              // Global fallback for a cast failure that happens with no cast
-              // surface open — without it a mid-session drop while browsing
-              // just removes the now-casting bar and says nothing. Stands
-              // down when a sheet/Now Playing is showing the error inline.
-              content = CastErrorToastListener(
-                child: MultiBlocListener(
-                  listeners: [
-                    BlocListener<CastBloc, CastState>(
-                      listenWhen: (prev, curr) =>
-                          prev is! CastDiscovering && curr is CastDiscovering,
-                      listener: (context, state) {
-                        final navContext =
-                            AppRoutes.rootNavigatorKey.currentContext;
-                        if (navContext == null) return;
-                        showCastConfigurationSheet(navContext);
-                      },
-                    ),
-                    BlocListener<CastBloc, CastState>(
-                      // Fires on the transition INTO an AirPlay session where
-                      // iOS Screen Mirroring hasn't been enabled yet. The
-                      // native plugin emits the mirror event before
-                      // session=connected so `isExternalDisplayActive` is
-                      // current by the time CastActive lands here.
-                      listenWhen: (prev, curr) =>
-                          !_airPlayNeedsMirrorPrompt(prev) &&
-                          _airPlayNeedsMirrorPrompt(curr),
-                      listener: (context, state) {
-                        final navContext =
-                            AppRoutes.rootNavigatorKey.currentContext;
-                        if (navContext == null) return;
-                        // Defer the push by one microtask so any other
-                        // CastActive listener that pops itself (e.g. the
-                        // cast configuration sheet's auto-close) runs first
-                        // — otherwise our pushed prompt lands above the
-                        // still-open sheet and its pop removes the prompt
-                        // instead of the sheet.
-                        Future.microtask(() {
-                          if (!navContext.mounted) return;
-                          showAirPlayMirroringPromptSheet(navContext);
-                        });
-                      },
-                    ),
-                  ],
-                  child: Stack(
-                    children: [
-                      // Routed content. Wrapped in [CastBarMediaQueryInset]
-                      // so every screen sees `MediaQuery.padding.bottom`
-                      // inflated by the cast bar's visible height while
-                      // a session is active — SafeArea/padding-aware
-                      // descendants lift content automatically without
-                      // each screen wiring it up.
-                      _HardwareVerifyListener(
-                        child: _LedgerConnectListener(
-                          child: _KeystoneSignListener(
-                            child: PendingTxResolutionListener(
-                              child: CastBarMediaQueryInset(
-                                child: child ?? const SizedBox.shrink(),
+    return MaterialApp.router(
+      title: 'mallow',
+      debugShowCheckedModeBanner: false,
+      theme: MallowTheme.lightTheme,
+      darkTheme: MallowTheme.darkTheme,
+      themeMode: themeMode,
+      scrollBehavior: const MallowScrollBehavior(),
+      routerConfig: router,
+      builder: (context, child) {
+        // BlocBuilder sits inside MaterialApp.router so PIN/biometric/cooldown
+        // transitions never rebuild MaterialApp.router itself. CastBloc is
+        // provided above the lock branch so any sheet still on the stack that
+        // reads CastBloc during build keeps its provider across lock/unlock.
+        return BlocProvider.value(
+          value: sl<CastBloc>(),
+          // Clamp system text scaling to a band the layouts can absorb —
+          // very large accessibility sizes would otherwise clip
+          // fixed-height rows.
+          child: MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: MediaQuery.textScalerOf(
+                context,
+              ).clamp(minScaleFactor: 1.0, maxScaleFactor: 1.3),
+            ),
+            child: BlocBuilder<AppLockBloc, AppLockState>(
+              builder: (context, lockState) {
+                final Widget content;
+                if (lockState is AppLockStateUninitialized) {
+                  // While the lock bloc is still resolving its initial
+                  // state, never render the routed app — show the splash.
+                  // Prevents a one-frame flash of post-auth content on
+                  // cold launch.
+                  content = const _SplashScreen();
+                } else {
+                  final isLocked = lockState is AppLockStateLocked;
+                  // Keep the ancestor chain around `child` structurally
+                  // identical across locked and unlocked states so unlocking
+                  // never reparents the router's Navigator or forces a full
+                  // route-tree rebuild. Pause underlying tickers while locked
+                  // so shimmers/animations don't burn GPU under the lock blur.
+                  content = CastErrorToastListener(
+                    child: MultiBlocListener(
+                      listeners: [
+                        BlocListener<CastBloc, CastState>(
+                          listenWhen: (prev, curr) =>
+                              prev is! CastDiscovering &&
+                              curr is CastDiscovering,
+                          listener: (context, state) {
+                            final navContext =
+                                AppRoutes.rootNavigatorKey.currentContext;
+                            if (navContext == null) return;
+                            showCastConfigurationSheet(navContext);
+                          },
+                        ),
+                        BlocListener<CastBloc, CastState>(
+                          // Fires on the transition INTO an AirPlay session where
+                          // iOS Screen Mirroring hasn't been enabled yet.
+                          listenWhen: (prev, curr) =>
+                              !_airPlayNeedsMirrorPrompt(prev) &&
+                              _airPlayNeedsMirrorPrompt(curr),
+                          listener: (context, state) {
+                            final navContext =
+                                AppRoutes.rootNavigatorKey.currentContext;
+                            if (navContext == null) return;
+                            Future.microtask(() {
+                              if (!navContext.mounted) return;
+                              showAirPlayMirroringPromptSheet(navContext);
+                            });
+                          },
+                        ),
+                      ],
+                      child: Stack(
+                        children: [
+                          TickerMode(
+                            enabled: !isLocked,
+                            child: _HardwareVerifyListener(
+                              child: _LedgerConnectListener(
+                                child: _KeystoneSignListener(
+                                  child: PendingTxResolutionListener(
+                                    child: CastBarMediaQueryInset(
+                                      child: child ?? const SizedBox.shrink(),
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
+                          if (!isLocked) ...[
+                            _PersistentNavBar(router: router),
+                            ValueListenableBuilder<bool>(
+                              valueListenable: NowCastingBar.suppressed,
+                              builder: (context, suppressed, _) {
+                                if (suppressed) return const SizedBox.shrink();
+                                return const Positioned(
+                                  left: 0,
+                                  right: 0,
+                                  bottom: 0,
+                                  child: NowCastingBar(),
+                                );
+                              },
+                            ),
+                            const LocalCastReceiverOverlay(),
+                          ] else
+                            const Positioned.fill(child: LockScreen()),
+                        ],
                       ),
-                      _PersistentNavBar(router: router),
-                      // Cast bar renders ABOVE the nav bar so the nav
-                      // bar's bottom gradient/shadow can't bleed onto
-                      // the cast bar during the shift-up transition.
-                      // Suppressed by [NowPlayingScreen] while it's
-                      // mounted, since that screen is the bar's
-                      // full-screen takeover.
-                      ValueListenableBuilder<bool>(
-                        valueListenable: NowCastingBar.suppressed,
-                        builder: (context, suppressed, _) {
-                          if (suppressed) return const SizedBox.shrink();
-                          return const Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: NowCastingBar(),
-                          );
-                        },
-                      ),
-                      // Local cast receiver — fullscreen artwork +
-                      // overlay when casting to this device. No-op
-                      // otherwise.
-                      const LocalCastReceiverOverlay(),
-                    ],
-                  ),
-                ),
-              );
-            }
-            // CastBloc is provided ABOVE the locked/unlocked branch, not
-            // inside it. The branch swap reparents the router's Navigator (it
-            // carries a GlobalKey, so routes and sheets survive), and
-            // reactivation rebuilds the elements inside it. A sheet still on
-            // the stack that reads CastBloc during build — NowPlayingScreen's
-            // playback controls do — would throw ProviderNotFound if the
-            // provider only existed on the unlocked side. Reachable whenever
-            // the cast idle timeout re-locks with a session up.
-            return BlocProvider.value(
-              value: sl<CastBloc>(),
-              // Clamp system text scaling to a band the layouts can absorb —
-              // very large accessibility sizes would otherwise clip
-              // fixed-height rows.
-              child: MediaQuery(
-                data: MediaQuery.of(context).copyWith(
-                  textScaler: MediaQuery.textScalerOf(
-                    context,
-                  ).clamp(minScaleFactor: 1.0, maxScaleFactor: 1.3),
-                ),
-                child: Stack(
+                    ),
+                  );
+                }
+                return Stack(
                   children: [
-                    // Foreground push banner (Android). Takes layout: while
-                    // one shows, everything inside — routes, sheets, the
-                    // announcement banner — is pushed down below it. The
-                    // force-upgrade wall and the privacy blur stay outside so
-                    // they still cover it. Disabled while locked or still
-                    // resolving the lock, so a notification's text never sits
-                    // above the lock screen.
+                    // Foreground push banner (Android). Disabled while locked
+                    // or still resolving the lock, so a notification's text
+                    // never sits above the lock screen.
                     InAppPushBannerHost(
                       enabled:
                           lockState is! AppLockStateLocked &&
                           lockState is! AppLockStateUninitialized,
                       child: Stack(
                         children: [
-                          // Screens that draw under the system bars without
-                          // an AppBar get icons for the wallet's theme, not
-                          // the platform's default. A nested region (an
-                          // AppBar, the browser) wins.
                           AnnotatedRegion<SystemUiOverlayStyle>(
                             value: MallowTheme.systemBarsOver(
                               Theme.of(context).brightness,
                             ),
                             child: content,
                           ),
-                          // Operator announcements (scheduled maintenance /
-                          // broadcast). Floats over the top of whatever is
-                          // routed rather than taking layout: it must be
-                          // visible from every screen and from inside a
-                          // sheet, and it renders nothing the vast majority
-                          // of the time.
                           const Positioned(
                             top: 0,
                             left: 0,
@@ -744,14 +712,6 @@ class _AppWithLockScreen extends StatelessWidget {
                         ],
                       ),
                     ),
-                    // Listed before the force-upgrade wall (which supersedes
-                    // any banner) and the privacy blur (which must stay
-                    // topmost so the OS snapshot is blurred) — in a Stack,
-                    // later children paint on top.
-                    // Force-upgrade wall. Above the router (and the lock
-                    // screen) so no route can get behind it, but below the
-                    // privacy blur — the blur must stay topmost so the OS
-                    // snapshot is always the blurred frame.
                     Positioned.fill(
                       child: ForceUpgradeOverlay(
                         config: sl<RemoteConfigService>().config,
@@ -761,10 +721,10 @@ class _AppWithLockScreen extends StatelessWidget {
                       child: _PrivacyBlurOverlay(visible: isObscured),
                     ),
                   ],
-                ),
-              ),
-            );
-          },
+                );
+              },
+            ),
+          ),
         );
       },
     );

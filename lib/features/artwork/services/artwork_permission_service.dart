@@ -8,7 +8,12 @@ import '../../../core/services/wallet_repository.dart';
 import '../../../core/session/session_manager.dart';
 import '../../../di.dart';
 import '../../../shared/utils/chain.dart'
-    show Chain, apiOwnerAddress, isEthereumAddress, isEthereumAsset;
+    show
+        Chain,
+        apiOwnerAddress,
+        isEthereumAddress,
+        isEthereumAsset,
+        isTezosAsset;
 import '../../../shared/utils/synthetic_master.dart';
 import '../../sale/services/direct_proceeds.dart' show resolveOnChainRoyalties;
 import '../../wallets/services/profile_lookup_service.dart';
@@ -85,9 +90,18 @@ class ArtworkPermissionService {
     Set<String> sessionAddresses = const {},
     ListingType? listingType,
     bool inGroupedSale = false,
+    String? tokenStandard,
   }) async {
     if (isSyntheticSolanaMaster(mintAccount)) {
       return ArtworkPermissions.none;
+    }
+    // A Tezos asset has no DAS entry and nothing here reads its contract, so
+    // no request is made for it. The answer is "not read", not "read, and
+    // nothing found": every flag is false either way, but the resolved form
+    // would also have the Details tab state a royalty of 0% that nothing
+    // looked up.
+    if (isTezosAsset(mintAccount)) {
+      return const UnresolvedArtworkPermissions();
     }
     final listed = isListedForSale(
       listingType: listingType,
@@ -100,12 +114,18 @@ class ArtworkPermissionService {
         mintAccount,
         sessionAddresses: sessionAddresses,
         listed: listed,
+        tokenStandard: tokenStandard,
       );
     }
     try {
-      final userAddress = await _walletManager.getAddress();
-      final owned = await ownedAddresses();
-      final asset = await _dasApi.getAsset(mintAccount);
+      final reads = await Future.wait<Object>([
+        _walletManager.getAddress(),
+        ownedAddresses(),
+        _dasApi.getAsset(mintAccount),
+      ]);
+      final userAddress = reads[0] as String;
+      final owned = reads[1] as Set<String>;
+      final asset = reads[2] as DigitalAsset;
 
       // Fetch the parent once for delegate checks and royalty resolution.
       DigitalAsset? collectionAsset;
@@ -182,6 +202,11 @@ class ArtworkPermissionService {
             asset.tokenStandard == TokenStandard.core &&
             (asset.hasPermanentDelegate ||
                 (collectionAsset?.hasPermanentDelegate ?? false)),
+        coreListingDelegateWarningExempt:
+            asset.tokenStandard == TokenStandard.core &&
+            coreListingDelegateWarningExemptCollections.contains(
+              asset.collectionKey,
+            ),
       );
     } catch (_) {
       return const UnresolvedArtworkPermissions();
@@ -204,6 +229,7 @@ class ArtworkPermissionService {
     String mintAccount, {
     Set<String> sessionAddresses = const {},
     bool listed = false,
+    String? tokenStandard,
   }) async {
     try {
       // The session's own ETH wallet, NOT `activeWalletForChain` — that answers
@@ -224,27 +250,36 @@ class ArtworkPermissionService {
       final tokenId = BigInt.tryParse(parts[1]);
       if (tokenId == null) return ArtworkPermissions.none;
 
+      Future<bool> ownsErc1155() async {
+        final balances = await Future.wait(
+          ethAddrs.map(
+            (a) => _ethRpc.erc1155BalanceOf(
+              owner: a,
+              contract: contract,
+              tokenId: tokenId,
+            ),
+          ),
+        );
+        return balances.any((balance) => balance > BigInt.zero);
+      }
+
       bool owns;
-      try {
-        final onChainOwner = (await _ethRpc.erc721OwnerOf(
-          contract: contract,
-          tokenId: tokenId,
-        )).toLowerCase();
-        owns = ethAddrs.contains(onChainOwner);
-      } catch (_) {
-        // Not an ERC-721 (or the token doesn't exist) — try ERC-1155 balance
-        // for each session ETH wallet until one holds a positive balance.
-        owns = false;
-        for (final a in ethAddrs) {
-          final balance = await _ethRpc.erc1155BalanceOf(
-            owner: a,
+      final isKnownErc1155 =
+          tokenStandard != null &&
+          tokenStandard.toLowerCase().replaceAll('-', '') == 'erc1155';
+      if (isKnownErc1155) {
+        owns = await ownsErc1155();
+      } else {
+        try {
+          final onChainOwner = (await _ethRpc.erc721OwnerOf(
             contract: contract,
             tokenId: tokenId,
-          );
-          if (balance > BigInt.zero) {
-            owns = true;
-            break;
-          }
+          )).toLowerCase();
+          owns = ethAddrs.contains(onChainOwner);
+        } catch (_) {
+          // Not an ERC-721 (or the token doesn't exist) — check ERC-1155
+          // balances across all session ETH wallets in parallel.
+          owns = await ownsErc1155();
         }
       }
       return ArtworkPermissions(
@@ -483,7 +518,7 @@ class ArtworkPermissionService {
   /// delegate; Core Collections must be empty and burn for the update
   /// authority or their permanent burn delegate. The cNFT arm is the one
   /// with no webapp counterpart (`burnAsset` never grew one); it mirrors what
-  /// `/v2/tx/assets/burn` will actually build for a compressed leaf.
+  /// `/v3/tx/assets/burn` will actually build for a compressed leaf.
   ///
   /// One deliberate deviation: the frozen check uses
   /// [DigitalAsset.heldByThirdParty] (ownership ∪ freeze delegate ∪ permanent

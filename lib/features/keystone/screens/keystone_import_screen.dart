@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +9,7 @@ import '../../../core/crypto/wallet_manager.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/router/auth_state_notifier.dart';
 import '../../../core/services/wallet_repository.dart';
+import '../../../core/session/session_manager.dart';
 import '../../../di.dart';
 import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/widgets/app_snack_bar.dart';
@@ -50,6 +53,11 @@ class _KeystoneFlowBody extends StatelessWidget {
         if (state is KeystoneImported) {
           final authNotifier = sl<AuthStateNotifier>();
           if (!authNotifier.hasCompletedOnboarding) {
+            // A first import whose address a mallow profile links starts
+            // the session on that profile. Not awaited: the lock setup that
+            // follows takes far longer than the lookup, and nothing here
+            // shows progress for it.
+            unawaited(sl<SessionManager>().adoptImportedProfile());
             authNotifier.onWalletCreated();
             context.go(AppRoutes.biometricSetup);
           } else {

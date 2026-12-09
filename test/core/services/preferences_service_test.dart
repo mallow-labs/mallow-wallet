@@ -26,6 +26,7 @@ void main() {
       expect(prefs.currency, 'USD');
       expect(prefs.themeMode, ThemeMode.dark);
       expect(prefs.pushNotificationsEnabled, isTrue);
+      expect(prefs.pushTransfersEnabled, isTrue);
       expect(prefs.hasPromptedForPushPermission, isFalse);
       expect(prefs.recentSearches, isEmpty);
       expect(prefs.castIntervalSeconds, 30);
@@ -408,6 +409,17 @@ void main() {
       await prefs.setHasPromptedForPushPermission(true);
       expect(prefs.pushNotificationsEnabled, isFalse);
       expect(prefs.hasPromptedForPushPermission, isTrue);
+    });
+
+    test('the Transfers switch persists apart from the push toggle', () async {
+      final prefs = await freshPrefs();
+      await prefs.setPushTransfersEnabled(false);
+      expect(prefs.pushTransfersEnabled, isFalse);
+      expect(prefs.pushNotificationsEnabled, isTrue);
+
+      // Read back from the store, as the next launch would.
+      final reopened = await PreferencesService.create();
+      expect(reopened.pushTransfersEnabled, isFalse);
     });
 
     test('profile group order persists', () async {

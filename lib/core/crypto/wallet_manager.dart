@@ -27,6 +27,7 @@ import '../services/keystone_sign_service.dart';
 import '../services/seed_vault_service.dart';
 import '../services/social_auth_service.dart';
 import '../services/wallet_repository.dart';
+import '../utils/background_isolate.dart';
 import 'derivation.dart';
 import 'ed25519_verify.dart';
 import 'solana_v1_transaction.dart';
@@ -103,6 +104,14 @@ Future<_IsolateSignResult> _signOnIsolate(_IsolateSignTask task) async {
   final sig = await keypair.sign(task.messageBytes);
   return _IsolateSignResult(sig.bytes, keypair.publicKey.bytes);
 }
+
+Uint8List _signEthereumTypedDataOnIsolate(
+  ({String mnemonic, int index, Uint8List digest}) task,
+) => MultiChainDerivation.signEthereumTypedDataDigest(
+  task.mnemonic,
+  task.index,
+  task.digest,
+);
 
 /// Resolves the active wallet and signs with it.
 ///
@@ -285,6 +294,27 @@ class WalletManager {
         return signature;
 
       case WalletType.hd:
+        final seedPhraseId = row.seedPhraseId;
+        if (seedPhraseId == null) throw NoWalletException();
+        final mnemonic = await _storage.loadMnemonicForSeedPhrase(seedPhraseId);
+        if (mnemonic == null) throw NoWalletException();
+        ensureActive?.call();
+        final signed = await runInBackgroundIsolate(
+          _signOnIsolate,
+          _IsolateSignTask(
+            mnemonic: mnemonic,
+            account: row.derivationIndex ?? 0,
+            scheme: _schemeFromRow(row),
+            messageBytes: List<int>.of(message),
+          ),
+        );
+        ensureActive?.call();
+        final pubkey = Ed25519HDPublicKey(signed.publicKeyBytes);
+        if (expectedAddress != null && pubkey.toBase58() != expectedAddress) {
+          throw StateError('Wallet key does not match the approved address');
+        }
+        return Signature(signed.signatureBytes, publicKey: pubkey);
+
       case WalletType.importedKey:
       case WalletType.social:
       case WalletType.viewOnly:
@@ -416,6 +446,21 @@ class WalletManager {
 
     switch (walletType) {
       case WalletType.hd:
+        final seedPhraseId = row.seedPhraseId;
+        if (seedPhraseId == null) throw NoWalletException();
+        final mnemonic = await _storage.loadMnemonicForSeedPhrase(seedPhraseId);
+        if (mnemonic == null) throw NoWalletException();
+        final signed = await runInBackgroundIsolate(
+          _signOnIsolate,
+          _IsolateSignTask(
+            mnemonic: mnemonic,
+            account: row.derivationIndex ?? 0,
+            scheme: _schemeFromRow(row),
+            messageBytes: List<int>.of(message),
+          ),
+        );
+        return base58encode(signed.signatureBytes);
+
       case WalletType.importedKey:
       case WalletType.social:
         final keypair = await _getKeypairForWallet(walletId);
@@ -968,11 +1013,14 @@ class WalletManager {
       case WalletType.hd:
         final mnemonic = await _loadHdMnemonic(row);
         ensureActive?.call();
-        return MultiChainDerivation.signEthereumTypedDataDigest(
-          mnemonic,
-          row.derivationIndex ?? 0,
-          digest,
+        final index = row.derivationIndex ?? 0;
+        final digestCopy = Uint8List.fromList(digest);
+        final sig = await runInBackgroundIsolate(
+          _signEthereumTypedDataOnIsolate,
+          (mnemonic: mnemonic, index: index, digest: digestCopy),
         );
+        ensureActive?.call();
+        return sig;
       case WalletType.importedKey:
       case WalletType.social:
         final priv = await _withSocialKeyRecovery(
@@ -1379,7 +1427,7 @@ class WalletManager {
   }
 
   /// Sign a pre-built transaction produced by the backend (e.g. the
-  /// `/v2/tx/nft/mint` endpoint).
+  /// `/v3/tx/nft/mint` endpoint).
   ///
   /// Unlike [signTransactionWithAdditionalSigners], which takes a
   /// legacy [Message] and recompiles it, this method preserves the

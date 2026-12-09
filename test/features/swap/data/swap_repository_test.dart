@@ -6,7 +6,6 @@ import 'package:mallow_wallet/features/swap/data/swap_repository.dart';
 import 'package:mallow_wallet/features/swap/swap_constants.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
-import 'package:solana/dto.dart';
 
 import 'swap_repository_test.mocks.dart';
 
@@ -20,20 +19,6 @@ const _solFeeAccount = '87ntzPm3L3GRLzpMrR7SDZA85NCsHDAaHNhcezczDRrX';
 const _usdcFeeAccount = 'AmvU9KEJZ2F3u7E3H43k1VU3S5GZPPSKQzJnbJtAJjvN';
 const _solFeeAccount2022 = '9DZ4ygT9m8SarcKVZAaovgqcLHYZ52Yw8KRVzbc5QHhW';
 const _usdcFeeAccount2022 = 'ApjSgFNZXErFvDS5fS4P2Dhvr76q94rcR4MS1Yx4yvgb';
-
-AccountResult _missing() =>
-    AccountResult(context: Context(slot: BigInt.zero), value: null);
-
-AccountResult _present() => AccountResult(
-  context: Context(slot: BigInt.zero),
-  value: Account(
-    lamports: 2039280,
-    owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
-    data: const BinaryAccountData([]),
-    executable: false,
-    rentEpoch: BigInt.zero,
-  ),
-);
 
 @GenerateMocks([
   JupiterAggregatorClient,
@@ -69,9 +54,13 @@ void main() {
 
   tearDown(Config.debugOverrides.clear);
 
-  void stubAccount(String address, AccountResult Function() result) => when(
-    rpc.getAccountInfo(address, encoding: anyNamed('encoding')),
-  ).thenAnswer((_) async => result());
+  void stubPresent(Set<String> present) =>
+      when(rpc.getAccountLamportsForAddresses(any)).thenAnswer((inv) async {
+        final addresses = inv.positionalArguments.first as List<String>;
+        return {
+          for (final a in addresses) a: present.contains(a) ? 2039280 : 0,
+        };
+      });
 
   test('fee accounts are the referral account ATAs, classic then '
       'Token-2022', () async {
@@ -95,7 +84,7 @@ void main() {
     test(
       'charges the fee into the input mint fee account when it exists',
       () async {
-        stubAccount(_solFeeAccount, _present);
+        stubPresent({_solFeeAccount});
 
         final result = await repository.getClassicQuote(
           inputMint: _solMint,
@@ -118,8 +107,7 @@ void main() {
     );
 
     test('falls back to a Token-2022 fee account', () async {
-      stubAccount(_solFeeAccount, _missing);
-      stubAccount(_solFeeAccount2022, _present);
+      stubPresent({_solFeeAccount2022});
 
       final result = await repository.getClassicQuote(
         inputMint: _solMint,
@@ -131,9 +119,7 @@ void main() {
     });
 
     test('falls back to the output mint fee account', () async {
-      stubAccount(_solFeeAccount, _missing);
-      stubAccount(_solFeeAccount2022, _missing);
-      stubAccount(_usdcFeeAccount, _present);
+      stubPresent({_usdcFeeAccount});
 
       final result = await repository.getClassicQuote(
         inputMint: _solMint,
@@ -147,10 +133,7 @@ void main() {
     // The classic API fails the swap on-chain when the fee account does not
     // exist, so a missing one must mean a fee-free quote, never a fee.
     test('quotes fee-free when no fee account exists', () async {
-      stubAccount(_solFeeAccount, _missing);
-      stubAccount(_solFeeAccount2022, _missing);
-      stubAccount(_usdcFeeAccount, _missing);
-      stubAccount(_usdcFeeAccount2022, _missing);
+      stubPresent(const {});
 
       final result = await repository.getClassicQuote(
         inputMint: _solMint,
@@ -172,7 +155,7 @@ void main() {
 
     test('quotes fee-free when the existence check fails', () async {
       when(
-        rpc.getAccountInfo(any, encoding: anyNamed('encoding')),
+        rpc.getAccountLamportsForAddresses(any),
       ).thenThrow(Exception('rpc down'));
 
       final result = await repository.getClassicQuote(
@@ -195,11 +178,11 @@ void main() {
       );
 
       expect(result.feeAccount, isNull);
-      verifyNever(rpc.getAccountInfo(any, encoding: anyNamed('encoding')));
+      verifyNever(rpc.getAccountLamportsForAddresses(any));
     });
 
     test('reads an existing fee account once per session', () async {
-      stubAccount(_solFeeAccount, _present);
+      stubPresent({_solFeeAccount});
 
       for (var i = 0; i < 3; i++) {
         await repository.getClassicQuote(
@@ -209,9 +192,7 @@ void main() {
         );
       }
 
-      verify(
-        rpc.getAccountInfo(_solFeeAccount, encoding: anyNamed('encoding')),
-      ).called(1);
+      verify(rpc.getAccountLamportsForAddresses(any)).called(1);
     });
   });
 

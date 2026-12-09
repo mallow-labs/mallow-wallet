@@ -61,6 +61,7 @@ class SecureWalletStorage {
   static const _pinCooldownUntilKey = 'mallow_pin_cooldown_until';
   static const _txAuthThresholdUsdKey = 'mallow_tx_auth_threshold_usd';
   static const _txAuthEnabledKey = 'mallow_tx_auth_enabled';
+  static const _attestationKeyKey = 'mallow_attestation_key_v1';
 
   // iOS options: Only accessible when device is unlocked, doesn't migrate to new device
   static const _iosOptions = IOSOptions(
@@ -229,16 +230,18 @@ class SecureWalletStorage {
   /// Read errors propagate — "unknown" is not "absent". Callers must fail
   /// closed on a throw rather than read it as no lock at all.
   Future<({bool hasPin, bool biometricEnabled})> loadAuthFactors() async {
-    var pinSet = await hasPin();
-    var biometricEnabled = await loadBiometricEnabled();
+    final first = await Future.wait<bool>([hasPin(), loadBiometricEnabled()]);
+    var pinSet = first[0];
+    var biometricEnabled = first[1];
     for (
       var attempt = 1;
       !pinSet && attempt < _authFactorReadAttempts;
       attempt++
     ) {
       await Future<void>.delayed(_authFactorReadRetryDelay);
-      pinSet = await hasPin();
-      biometricEnabled = biometricEnabled || await loadBiometricEnabled();
+      final retry = await Future.wait<bool>([hasPin(), loadBiometricEnabled()]);
+      pinSet = retry[0];
+      biometricEnabled = biometricEnabled || retry[1];
     }
     return (hasPin: pinSet, biometricEnabled: biometricEnabled);
   }
@@ -953,6 +956,23 @@ class SecureWalletStorage {
   }
 
   // ---------------------------------------------------------------------------
+  // App attestation key
+  // ---------------------------------------------------------------------------
+
+  /// The iOS App Attest key identifier and whether a backend has registered it,
+  /// as the JSON `SecureAttestationKeyStore` writes. Device state, not a
+  /// secret: the key itself never leaves the Secure Enclave, and a lost record
+  /// costs only a new key and a new registration. It is in the plugin store
+  /// for that reason, and goes with every reset so a new identity on the same
+  /// phone does not inherit a key the backend has seen.
+  Future<String?> loadAttestationKey() => _read(_attestationKeyKey);
+
+  Future<void> storeAttestationKey(String value) =>
+      _write(_attestationKeyKey, value);
+
+  Future<void> deleteAttestationKey() => _delete(_attestationKeyKey);
+
+  // ---------------------------------------------------------------------------
   // Network Preferences
   // ---------------------------------------------------------------------------
 
@@ -971,16 +991,28 @@ class SecureWalletStorage {
 
   /// Store whether [chain] is enabled for [scope]. Only Tezos and Ethereum are
   /// togglable — Solana is always active.
+  final Map<String, bool> _networkEnabledCache = {};
+  bool _dbKeyBackupVerified = false;
+
   Future<void> storeNetworkEnabled(
     Chain chain,
     bool enabled, {
     String? scope,
-  }) => _write(_networkEnabledKey(chain, scope), enabled.toString());
+  }) async {
+    final key = _networkEnabledKey(chain, scope);
+    await _write(key, enabled.toString());
+    _networkEnabledCache[key] = enabled;
+  }
 
   /// Load whether [chain] is enabled for [scope]. Defaults to true if unset.
   Future<bool> loadNetworkEnabled(Chain chain, {String? scope}) async {
-    final value = await _read(_networkEnabledKey(chain, scope));
-    return value == null || value == 'true';
+    final key = _networkEnabledKey(chain, scope);
+    final cached = _networkEnabledCache[key];
+    if (cached != null) return cached;
+    final value = await _read(key);
+    final enabled = value == null || value == 'true';
+    _networkEnabledCache[key] = enabled;
+    return enabled;
   }
 
   // ---------------------------------------------------------------------------
@@ -1139,7 +1171,9 @@ class SecureWalletStorage {
   Future<String?> _readDbKeyAnySource() async {
     final primary = await loadDbEncryptionKey();
     if (primary != null) {
-      await _backfillDbKeyBackup(primary);
+      if (!_dbKeyBackupVerified) {
+        await _backfillDbKeyBackup(primary);
+      }
       return primary;
     }
     final backup = await _vault.read(_dbEncryptionKeyKey);
@@ -1168,6 +1202,7 @@ class SecureWalletStorage {
       if (existing == null) {
         await _vault.write(_dbEncryptionKeyKey, hexKey);
       }
+      _dbKeyBackupVerified = true;
     } catch (e) {
       AppLogger.warn(
         'SecureStorage',
@@ -1239,6 +1274,8 @@ class SecureWalletStorage {
     List<String> seedPhraseIds = const [],
     List<String> walletIds = const [],
   }) async {
+    _networkEnabledCache.clear();
+    _dbKeyBackupVerified = false;
     await Future.wait([
       // Legacy single-mnemonic key
       deleteMnemonic(),
@@ -1262,6 +1299,7 @@ class SecureWalletStorage {
       deleteBiometricEnabled(),
       _delete(_txAuthThresholdUsdKey),
       _delete(_txAuthEnabledKey),
+      deleteAttestationKey(),
       clearPinLockout(),
       // Per-seed-phrase mnemonics
       ...seedPhraseIds.map(deleteMnemonicForSeedPhrase),
@@ -1298,6 +1336,7 @@ class SecureWalletStorage {
   /// [deleteAllWalletSigCookies]: the scoped key space cannot be enumerated
   /// without reading the store, since the scope is a profile id.
   Future<void> deleteAllNetworkEnabledFlags() async {
+    _networkEnabledCache.clear();
     const prefix = 'mallow_network_enabled_';
     final all = await _storage.readAll(
       iOptions: _iosOptions,

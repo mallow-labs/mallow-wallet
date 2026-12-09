@@ -451,7 +451,7 @@ void main() {
 
     await pumpUntil(
       tester,
-      find.text('Enter the wallet you want to watch'),
+      find.textContaining('Enter the wallet you want to watch'),
       label: 'Watch-address screen',
     );
     // A third-party address, so nothing here collides with the imported

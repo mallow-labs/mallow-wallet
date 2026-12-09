@@ -21,10 +21,10 @@ void main() {
 
   setUp(() async {
     adapter = _Adapter();
-    final dio = Dio(BaseOptions(baseUrl: 'https://backend.test/v2'))
+    final dio = Dio(BaseOptions(baseUrl: 'https://backend.test'))
       ..httpClientAdapter = adapter;
     vaultApi = SocialVaultApi(
-      api.MallowApiV2Client(dio, baseUrl: 'https://backend.test/v2'),
+      api.MallowApiV2Client(dio, baseUrl: 'https://backend.test'),
       clock: () => now,
     );
     vaultKey = await SocialVaultCrypto.vaultKeyPair(

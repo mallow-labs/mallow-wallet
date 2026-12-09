@@ -387,39 +387,41 @@ class _PingingDotState extends State<_PingingDot>
         decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
       );
     }
-    return SizedBox(
-      width: widget.size,
-      height: widget.size,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          final t = Curves.easeOut.transform(_controller.value);
-          return Stack(
-            clipBehavior: Clip.none,
-            alignment: Alignment.center,
-            children: [
-              Transform.scale(
-                scale: 1 + 1.5 * t,
-                child: Container(
+    return RepaintBoundary(
+      child: SizedBox(
+        width: widget.size,
+        height: widget.size,
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            final t = Curves.easeOut.transform(_controller.value);
+            return Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: [
+                Transform.scale(
+                  scale: 1 + 1.5 * t,
+                  child: Container(
+                    width: widget.size,
+                    height: widget.size,
+                    decoration: BoxDecoration(
+                      color: widget.color.withValues(alpha: 0.5 * (1 - t)),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+                Container(
                   width: widget.size,
                   height: widget.size,
                   decoration: BoxDecoration(
-                    color: widget.color.withValues(alpha: 0.5 * (1 - t)),
+                    color: widget.color,
                     shape: BoxShape.circle,
                   ),
                 ),
-              ),
-              Container(
-                width: widget.size,
-                height: widget.size,
-                decoration: BoxDecoration(
-                  color: widget.color,
-                  shape: BoxShape.circle,
-                ),
-              ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
     );
   }

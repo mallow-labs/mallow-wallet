@@ -23,7 +23,7 @@ void main() {
         },
       ),
     );
-    final client = MallowApiV2Client(dio, baseUrl: 'https://example.com/v2');
+    final client = MallowApiV2Client(dio, baseUrl: 'https://example.com');
     final deposits = await client.getBidRefundClaims('PAYER');
     final close = await client.closeBidRefundClaimTx(
       const CloseBidRefundClaimTxRequest(
@@ -35,9 +35,9 @@ void main() {
     expect(deposits.result.claims, isEmpty);
     expect(close.result.tx, 'UNSIGNED');
     expect(requests[0].method, 'GET');
-    expect(requests[0].uri.path, '/v2/auctions/bid-refund-claims/PAYER');
+    expect(requests[0].uri.path, '/v3/auctions/bid-refund-claims/PAYER');
     expect(requests[1].method, 'POST');
-    expect(requests[1].uri.path, '/v2/tx/auctions/close-bid-refund-claim');
+    expect(requests[1].uri.path, '/v3/tx/auctions/close-bid-refund-claim');
     expect(requests[1].data, containsPair('rentPayer', 'PAYER'));
     expect(requests[1].data, containsPair('claim', 'CLAIM'));
   });
@@ -61,7 +61,7 @@ void main() {
         },
       ),
     );
-    final client = MallowApiV2Client(dio, baseUrl: 'https://example.com/v2');
+    final client = MallowApiV2Client(dio, baseUrl: 'https://example.com');
     final result = await client.pushSolBidRefundTx(
       const PushSolBidRefundTxRequest(
         payer: 'PAYER',
@@ -71,7 +71,7 @@ void main() {
     );
     expect(result.result.tx, 'UNSIGNED');
     expect(requests.single.method, 'POST');
-    expect(requests.single.uri.path, '/v2/tx/auctions/push-sol-bid-refund');
+    expect(requests.single.uri.path, '/v3/tx/auctions/push-sol-bid-refund');
     expect(requests.single.data, containsPair('payer', 'PAYER'));
     expect(requests.single.data, containsPair('bidder', 'BIDDER'));
     expect(requests.single.data, containsPair('targetPriorityFeeLamports', 5000));
@@ -100,7 +100,7 @@ void main() {
           },
         ),
       );
-      final client = MallowApiV2Client(dio, baseUrl: 'https://example.com/v2');
+      final client = MallowApiV2Client(dio, baseUrl: 'https://example.com');
       final result = await client.pushBidRefundTx(
         PushBidRefundTxRequest(
           payer: 'PAYER',
@@ -112,7 +112,7 @@ void main() {
       );
       expect(result.result.tx, 'UNSIGNED');
       expect(requests.single.method, 'POST');
-      expect(requests.single.uri.path, '/v2/tx/auctions/push-bid-refund');
+      expect(requests.single.uri.path, '/v3/tx/auctions/push-bid-refund');
       expect(requests.single.data, containsPair('payer', 'PAYER'));
       expect(requests.single.data, containsPair('bidder', 'BIDDER'));
       expect(requests.single.data, containsPair('mint', 'TOKEN_MINT'));

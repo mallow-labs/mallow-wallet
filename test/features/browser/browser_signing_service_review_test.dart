@@ -32,6 +32,7 @@ void main() {
   DappSigningRequest request({
     String method = 'signMessage',
     String message = 'hello',
+    bool reportedByApp = false,
   }) => DappSigningRequest(
     id: '1',
     method: method,
@@ -41,6 +42,7 @@ void main() {
       origin: Uri.parse('https://site.example'),
       isMainFrame: true,
       isActive: true,
+      reportedByApp: reportedByApp,
     ),
     wallet: const DappWallet(
       id: 'w',
@@ -63,6 +65,7 @@ void main() {
     WidgetTester tester, {
     String method = 'signMessage',
     String message = 'hello',
+    bool reportedByApp = false,
   }) async {
     cancelled = Completer<void>();
     await tester.pumpWidget(
@@ -84,7 +87,7 @@ void main() {
     );
     final result = service.execute(
       host,
-      request(method: method, message: message),
+      request(method: method, message: message, reportedByApp: reportedByApp),
     );
     // A request refused before any sheet fails while the pumps below run,
     // ahead of the caller's own handler.
@@ -96,6 +99,28 @@ void main() {
 
   Future<Object?> outcome(Future<Object?> future) =>
       future.then<Object?>((v) => v, onError: (Object e) => e);
+
+  testWidgets('a review for a request that came by link says nothing '
+      'verifies its sender; a website\'s does not', (tester) async {
+    const notice =
+        'This request came by link from another app or website, which says '
+        "it is site.example. mallow can't verify that.";
+    var result = outcome(await start(tester, reportedByApp: true));
+    expect(find.byKey(const Key('review-sender-notice')), findsOneWidget);
+    expect(find.text(notice), findsOneWidget);
+    expect(find.textContaining('trust whoever sent this request'), findsOne);
+    expect(find.textContaining('trust this website'), findsNothing);
+    await tester.tap(find.byKey(const Key('reject-signing')));
+    await tester.pumpAndSettle();
+    await result;
+
+    result = outcome(await start(tester));
+    expect(find.byKey(const Key('review-sender-notice')), findsNothing);
+    expect(find.textContaining('trust this website'), findsOne);
+    await tester.tap(find.byKey(const Key('reject-signing')));
+    await tester.pumpAndSettle();
+    await result;
+  });
 
   testWidgets('message review is a popup sheet and rejecting throws 4001', (
     tester,

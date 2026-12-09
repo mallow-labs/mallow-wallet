@@ -798,7 +798,7 @@ void main() {
 
     // ── Bug A: mid-batch blockhash expiry on a co-signed chunk batch ──────
     //
-    // `/v2/tx/nft/edit-collection-artworks` compiles every chunk of one edit
+    // `/v3/tx/nft/edit-collection-artworks` compiles every chunk of one edit
     // against ONE blockhash and, when the edit is subsidized, co-signs each
     // chunk with the subsidy keypair. The executor signs, broadcasts and
     // **confirms** one chunk at a time and each chunk is its own approval

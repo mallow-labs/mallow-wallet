@@ -364,6 +364,28 @@ void main() {
     );
 
     blocTest<NotificationsBloc, NotificationsState>(
+      'shows a received transfer, which this build can render',
+      setUp: () {
+        when(repo.getNotifications).thenAnswer(
+          (_) async => [
+            _item(id: 1, type: api.NotificationType.assetReceived),
+            _item(id: 2, type: api.NotificationType.unknown),
+          ],
+        );
+      },
+      build: buildBloc,
+      act: (bloc) => bloc.add(const NotificationsEvent.load()),
+      expect: () => [
+        const NotificationsState.loading(),
+        isA<NotificationsLoaded>().having(
+          (s) => s.notifications.map((n) => n.id).toList(),
+          'visible ids',
+          [1],
+        ),
+      ],
+    );
+
+    blocTest<NotificationsBloc, NotificationsState>(
       'still acknowledges when every unread row is an unknown type',
       setUp: () {
         when(repo.getNotifications).thenAnswer(

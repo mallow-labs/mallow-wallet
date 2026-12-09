@@ -27,6 +27,7 @@
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		9E2D3B2C0E7F4A1B8C9D2701 /* TimezoneChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E2D3B2C0E7F4A1B8C9D2702 /* TimezoneChannel.swift */; };
 		AE2D3B2C0E7F4A1B8C9D2701 /* SocialVaultSlotChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE2D3B2C0E7F4A1B8C9D2702 /* SocialVaultSlotChannel.swift */; };
+		BE2D3B2C0E7F4A1B8C9D2701 /* AttestationChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE2D3B2C0E7F4A1B8C9D2702 /* AttestationChannel.swift */; };
 		9F1A2B3C4D5E6F7A8B9C0D02 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9F1A2B3C4D5E6F7A8B9C0D01 /* PrivacyInfo.xcprivacy */; };
 		AA9952329BCF7A43CA7BBB06 /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DB15BA999EA6659DE23D9129 /* Pods_RunnerTests.framework */; };
 		B11C0C57A8E14C18AB000001 /* IosChromecastPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B11C0C57A8E14C18AB000002 /* IosChromecastPlugin.swift */; };
@@ -94,6 +95,7 @@
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
+		BE2D3B2C0E7F4A1B8C9D2702 /* AttestationChannel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AttestationChannel.swift; sourceTree = "<group>"; };
 		7E2D3B2C0E7F4A1B8C9D2702 /* SecurityChannel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SecurityChannel.swift; sourceTree = "<group>"; };
 		7E2D3B2C0E7F4A1B8C9D2804 /* BrowserAppearanceChannel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BrowserAppearanceChannel.swift; sourceTree = "<group>"; };
 		7E2D3B2C0E7F4A1B8C9D2802 /* BrowserInsetsChannel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BrowserInsetsChannel.swift; sourceTree = "<group>"; };
@@ -215,6 +217,7 @@
 				8E2D3B2C0E7F4A1B8C9D2702 /* MnemonicVaultChannel.swift */,
 				9E2D3B2C0E7F4A1B8C9D2702 /* TimezoneChannel.swift */,
 				AE2D3B2C0E7F4A1B8C9D2702 /* SocialVaultSlotChannel.swift */,
+				BE2D3B2C0E7F4A1B8C9D2702 /* AttestationChannel.swift */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -579,6 +582,7 @@
 				8E2D3B2C0E7F4A1B8C9D2701 /* MnemonicVaultChannel.swift in Sources */,
 				9E2D3B2C0E7F4A1B8C9D2701 /* TimezoneChannel.swift in Sources */,
 				AE2D3B2C0E7F4A1B8C9D2701 /* SocialVaultSlotChannel.swift in Sources */,
+				BE2D3B2C0E7F4A1B8C9D2701 /* AttestationChannel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

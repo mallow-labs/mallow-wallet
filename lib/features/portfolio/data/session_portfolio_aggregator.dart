@@ -295,11 +295,17 @@ class SessionPortfolioAggregator {
         '[SendSources] chain-matched signable wallets=${wallets.length}',
       );
     }
+    final perWalletBalances = await Future.wait(
+      wallets.map(
+        (w) => refresh
+            ? _safeBalances(w.address)
+            : _tokens.getCachedBalances(w.address),
+      ),
+    );
     final candidates = <SendSourceCandidate>[];
-    for (final w in wallets) {
-      final balances = refresh
-          ? await _safeBalances(w.address)
-          : await _tokens.getCachedBalances(w.address);
+    for (var i = 0; i < wallets.length; i++) {
+      final w = wallets[i];
+      final balances = perWalletBalances[i];
       final token = balances.firstWhereOrNull(
         (t) => t.chain == chain && t.mint == mint,
       );

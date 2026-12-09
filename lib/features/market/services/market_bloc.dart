@@ -145,7 +145,7 @@ sealed class MarketEvent with _$MarketEvent {
 
   /// Accept [buyer]'s offer on [mintAccount] as the owner. Builds the
   /// seller-signed `acceptOffer` (or `delistAndAcceptOffer`) tx via
-  /// `POST /v2/tx/offers/accept`. [amount] is the offer's value in
+  /// `POST /v3/tx/offers/accept`. [amount] is the offer's value in
   /// its currency's atomic units — used for the success UI only; the
   /// proceeds are inflow, so no balance gate applies.
   /// [disablePrimarySplit] mirrors the listing's flag: when true (the default,
@@ -175,6 +175,17 @@ sealed class MarketEvent with _$MarketEvent {
   /// server-side).
   const factory MarketEvent.cancelListing({required String mintAccount}) =
       MarketCancelListing;
+
+  /// Cancel the signer's own listing on Collector Crypt's marketplace. The
+  /// card stays in the wallet; the cancel removes the marketplace's hold.
+  const factory MarketEvent.cancelCollectorCryptListing({
+    required String mintAccount,
+  }) = MarketCancelCollectorCryptListing;
+
+  /// Cancel the signer's own listing on Tensor's marketplace, which returns
+  /// the asset from Tensor's escrow to the wallet.
+  const factory MarketEvent.cancelTensorListing({required String mintAccount}) =
+      MarketCancelTensorListing;
 
   /// Update the listing's price (the on-chain `updateListing` ix is
   /// price-only — currency / end time / buyer-sets-price aren't mutable).
@@ -209,7 +220,7 @@ sealed class MarketEvent with _$MarketEvent {
 
   /// Burn an owned NFT (or Core Collection master). Resolves token
   /// standard + print-edition info from DAS / artwork lookup, then
-  /// dispatches to `POST /v2/tx/assets/burn`.
+  /// dispatches to `POST /v3/tx/assets/burn`.
   ///
   /// [isCollection] marks the mint as a collection NFT: it skips the
   /// print-edition artwork lookup (collection NFTs aren't in the artwork
@@ -643,6 +654,8 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     on<MarketAcceptOffer>(_onAcceptOffer);
     on<MarketSetAcceptOfferSplit>(_onSetAcceptOfferSplit);
     on<MarketCancelListing>(_onCancelListing);
+    on<MarketCancelCollectorCryptListing>(_onCancelCollectorCryptListing);
+    on<MarketCancelTensorListing>(_onCancelTensorListing);
     on<MarketUpdateListing>(_onUpdateListing);
     on<MarketCancelAuction>(_onCancelAuction);
     on<MarketSettleAuction>(_onSettleAuction);
@@ -690,23 +703,54 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
   /// toggle can re-prepare the tx without the sheet reconstructing the event
   /// from display-only prep fields (`totalCost` is documented display-only, and
   /// the buyer would otherwise have to be round-tripped through the prep).
+  ///
+  /// This is the identity of the offer being accepted: which asset, to whom,
+  /// for how much. It is written in one place, synchronously at the top of
+  /// [_onAcceptOffer], and never after an await. A continuation that resumes
+  /// late belongs to an older accept, and writing from it would put that
+  /// older offer back under the sheet of the newer one.
   ({String mint, String buyer, MarketPrice amount})? _pendingAcceptArgs;
 
-  /// Generation token for accept-offer prepares — an equivalent of a
+  /// What the eligibility gate read for the offer in [_pendingAcceptArgs], so
+  /// a toggle re-prepare doesn't pay for the DAS read again. Null until the
+  /// gate has passed for that offer, which is also what
+  /// [_onSetAcceptOfferSplit] requires before it prepares anything.
+  ({DigitalAsset asset, DigitalAsset? collection})? _acceptGateAssets;
+
+  /// Generation token for accept-offer work — an equivalent of a
   /// `restartable()` transformer without the extra dependency. Bumped
-  /// synchronously at the start of each prepare (before any await), so an older
-  /// prepare that resumes after its DAS/build awaits detects it lost the race
-  /// (its captured gen != the latest) and aborts without emitting a stale
-  /// TxFlowReady. Combined with emitting TxFlowPreparing up front, this also
+  /// synchronously at the start of each accept ([_onAcceptOffer], before its
+  /// eligibility gate) and of each prepare (before any await), so an older
+  /// gate or prepare that resumes after its DAS/build awaits detects it lost
+  /// the race (its captured gen != the latest) and aborts without preparing,
+  /// or emitting a stale TxFlowReady or a refusal that is not the current
+  /// offer's. Combined with emitting TxFlowPreparing up front, this also
   /// guarantees a Confirm tap during a re-prepare can't sign the pre-toggle tx.
   int _acceptPrepGen = 0;
+
+  /// Invalidates any in-flight accept-offer gate or prepare so its late
+  /// continuation cannot overwrite a reset or another market flow.
+  void _invalidateAcceptPrepare() {
+    _acceptPrepGen++;
+    _pendingAcceptArgs = null;
+    _acceptGateAssets = null;
+  }
 
   /// Adapts [MarketState] (which *is* a [TransactionFlowState]) to the
   /// shared [MarketplaceActionFlow] lifecycle callbacks.
   ActionFlowSink<MarketPrepData, MarketSuccessData> _sink(
     Emitter<MarketState> emit,
-  ) => txFlowSink<MarketPrepData, MarketSuccessData>(
-    (next) => _emitFlow(emit, next),
+  ) => ActionFlowSink<MarketPrepData, MarketSuccessData>(
+    onPreparing: () {
+      _invalidateAcceptPrepare();
+      _emitFlow(emit, const TxFlowPreparing());
+    },
+    onReady: (prep) => _emitFlow(emit, TxFlowReady(prep)),
+    onSigning: (stage) => _emitFlow(emit, TxFlowSigning(stage: stage)),
+    onBroadcasting: () => _emitFlow(emit, const TxFlowBroadcasting()),
+    onSuccess: (sig, result) =>
+        _emitFlow(emit, TxFlowSuccess(signature: sig, result: result)),
+    onFailure: (failure) => _emitFlow(emit, TxFlowFailure(failure)),
   );
 
   /// Emit [next], first flushing the indexer ack of an optimistic success this
@@ -911,13 +955,10 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
           hasSetupTx = setupTx != null;
           return [?setupTx, tx];
         } else {
-          // Read the on-chain print fee (mallow fee) so the confirmation
-          // sheet can show it as its own line — same source the webapp reads
-          // (`feeConfig.printFee`, see useBuyNow). Falls back to the
-          // default inside the service on RPC failure, so this never blocks
-          // the buy.
-          final fees = await _marketplaceConfig.get();
-          mallowFeeLamports = fees.printFeeLamports * event.quantity;
+          // Read the on-chain print fee (mallow fee) concurrently with the
+          // edition tx builder so the confirmation sheet doesn't wait on an
+          // extra sequential RPC round trip.
+          final feesFuture = _marketplaceConfig.get();
           // Edition buys: prefer the v2 builder. It settles in the listing's
           // own currency, SOL or SPL alike, so the remaining 400 the v1 plural
           // builder covers is the off-chain-Merkle-denied edition. On-chain
@@ -935,6 +976,8 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
                 targetPriorityFeeLamports: _feeConfig.priorityFeeLamports,
               ),
             );
+            final fees = await feesFuture;
+            mallowFeeLamports = fees.printFeeLamports * event.quantity;
             // `setupTx` creates the buyer's on-chain-allowlist `proofs`
             // PDA, which every `result` tx READS — they fail if broadcast
             // first. [TransactionExecutor] signs/sends/**confirms** each tx
@@ -966,6 +1009,8 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
                 maxPrice: maxPrice,
               ),
             );
+            final fees = await feesFuture;
+            mallowFeeLamports = fees.printFeeLamports * event.quantity;
             // Same pairing as the v2 arm above: the v1 builder also
             // partial-signs each tx for its own print mint and returns both on
             // one entry.
@@ -1197,11 +1242,19 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     MarketAcceptOffer event,
     Emitter<MarketState> emit,
   ) async {
+    // This accept supersedes whatever accept-offer work is still running: an
+    // earlier offer's eligibility gate, or its prepare. Events are handled
+    // concurrently, so "accept A, dismiss, accept B" has both in flight, and
+    // A's can answer after B's. Taking the generation here, before the first
+    // await, is what makes A's continuation stop instead of preparing A's
+    // transaction into B's sheet.
+    final gen = ++_acceptPrepGen;
     _pendingAcceptArgs = (
       mint: event.mintAccount,
       buyer: event.buyer,
       amount: event.amount,
     );
+    _acceptGateAssets = null;
     _emitFlow(emit, const TxFlowPreparing());
     // Pre-flight eligibility, the equivalent of the webapp's
     // `canAcceptOffer` + `useAcceptOffer`'s click-time invariants. Both hosts
@@ -1210,8 +1263,17 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     // buyer≠seller nor the frozen bit. Same posture as the burn gate: refuse
     // here, with the reason, rather than surface a raw builder/simulation
     // error.
-    final checked = await _resolveAcceptOfferGate(event, emit);
+    final checked = await _resolveAcceptOfferGate(
+      event,
+      emit,
+      isCurrent: () => gen == _acceptPrepGen,
+    );
+    // Superseded while the gate ran: a newer accept owns the flow, and its
+    // arguments are the ones in [_pendingAcceptArgs]. Nothing is written,
+    // emitted or prepared from here.
+    if (gen != _acceptPrepGen) return;
     if (checked == null) return;
+    _acceptGateAssets = checked;
     // Initial prepare: a build failure is terminal — the sheet's pre-confirm
     // listener pops it and the host surfaces the error — so there's no prior
     // ready tx to fall back to.
@@ -1243,11 +1305,21 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
   /// value, so a flaky network never invents a refusal. The DAS read is the
   /// exception: without an owner there is nothing to gate on, so it fails
   /// closed exactly as the burn gate does.
+  ///
+  /// The DAS reads are forced past the service's short cache. This is the
+  /// check made right before the transaction is built, and a snapshot from
+  /// before the seller's last action is exactly what it must not use: after a
+  /// compressed listing is cancelled the cached owner is still the escrow.
+  ///
+  /// [isCurrent] turns false once a newer accept has started. From then on
+  /// this gate answers null without emitting: its refusal or failure would
+  /// land in the newer offer's sheet.
   Future<({DigitalAsset asset, DigitalAsset? collection})?>
   _resolveAcceptOfferGate(
     MarketAcceptOffer event,
-    Emitter<MarketState> emit,
-  ) async {
+    Emitter<MarketState> emit, {
+    required bool Function() isCurrent,
+  }) async {
     final me = _authService.currentAddress;
     if (me == null || me.isEmpty) {
       emit(const TxFlowFailure(AppFailure.unknown('No wallet connected')));
@@ -1255,10 +1327,13 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     }
 
     final (assetResult, listingRead, auctionRead) = await (
-      Result.guard(() => _dasApi.getAsset(event.mintAccount)),
+      Result.guard(
+        () => _dasApi.getAsset(event.mintAccount, forceRefresh: true),
+      ),
       _marketAccounts.readListing(event.mintAccount),
       _marketAccounts.readAuctionConfig(event.mintAccount),
     ).wait;
+    if (!isCurrent()) return null;
 
     if (assetResult case ResultFailure(:final error)) {
       _txTracker.clear();
@@ -1271,10 +1346,14 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     if (asset.tokenStandard == TokenStandard.cnftV2) {
       if (asset.collectionKey != null) {
         try {
-          collection = await _dasApi.getAsset(asset.collectionKey!);
+          collection = await _dasApi.getAsset(
+            asset.collectionKey!,
+            forceRefresh: true,
+          );
         } catch (_) {
           // A missing collection cannot prove escrow eligibility.
         }
+        if (!isCurrent()) return null;
       }
       final eligibility = resolveTradeEligibility(
         asset: asset,
@@ -1341,7 +1420,13 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     MarketSetAcceptOfferSplit event,
     Emitter<MarketState> emit,
   ) {
-    if (_pendingAcceptArgs == null) return Future.value();
+    // No accept, or one whose eligibility gate has not passed yet: there is
+    // nothing this may prepare. Preparing from the arguments alone would
+    // build the accept without the gate.
+    final gateAssets = _acceptGateAssets;
+    if (_pendingAcceptArgs == null || gateAssets == null) {
+      return Future.value();
+    }
     final current = state;
     final previousPrep =
         current is TxFlowReady<MarketPrepData, MarketSuccessData>
@@ -1352,6 +1437,8 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
       disablePrimarySplit: event.disablePrimarySplit,
       previousPrep: previousPrep,
       simulateOnReady: true,
+      asset: gateAssets.asset,
+      collection: gateAssets.collection,
     );
   }
 
@@ -1370,8 +1457,8 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
   /// rather than emitting TxFlowFailure.
   ///
   /// [asset] is the DAS record the eligibility gate already fetched — passed
-  /// through so the initial prepare doesn't pay for a second `getAsset`. Null
-  /// on the toggle re-prepare, which refetches.
+  /// through so neither the initial prepare nor a toggle re-prepare pays for
+  /// a second `getAsset`.
   Future<void> _prepareAcceptOffer(
     Emitter<MarketState> emit, {
     required bool disablePrimarySplit,
@@ -1460,7 +1547,17 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     await _flow.prepare(
       sink: sink,
       tracker: _txTracker,
+      isCurrent: () => gen == _acceptPrepGen,
       build: (me) async {
+        // This closure builds one offer under one split: [args] and
+        // [disablePrimarySplit] as this prepare captured them. The tracker
+        // keeps the closure of whichever build finished last and replays it
+        // when the reviewed transaction has gone stale at signing, so a
+        // superseded prepare whose request answers late would otherwise be
+        // the one replayed under the newer offer's sheet. It refuses instead,
+        // both before asking for a transaction and before handing one back:
+        // the second throw keeps this closure from being recorded at all.
+        _ensureAcceptPrepareCurrent(gen);
         // The seller ([me]) is verified server-side as the asset owner; the
         // body carries the offer's buyer. A mallow listing on the asset is
         // delisted in the same tx.
@@ -1473,6 +1570,7 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
             targetPriorityFeeLamports: _feeConfig.priorityFeeLamports,
           ),
         );
+        _ensureAcceptPrepareCurrent(gen);
         // Accepting an offer on a compressed NFT can need an address lookup
         // table the chain does not have yet; `setupTx` creates it, and the
         // accept is compiled against it. The executor confirms each tx before
@@ -1499,6 +1597,15 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
         hasSetupTx: hasSetupTx,
       ),
       errorPrefix: 'Failed to prepare accept offer',
+    );
+  }
+
+  /// Throws when the accept-offer prepare that took [gen] is no longer the
+  /// latest: a newer accept, or a newer toggle, owns the flow.
+  void _ensureAcceptPrepareCurrent(int gen) {
+    if (gen == _acceptPrepGen) return;
+    throw const AppFailure.unknown(
+      'This offer is no longer the one being reviewed. Try again.',
     );
   }
 
@@ -1688,6 +1795,66 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     );
   }
 
+  /// The same flow as [_onCancelListing] (the 🔓 `fixed-price-cancel` cell and
+  /// the `cancel-listing` copy), with the transaction built by the Collector
+  /// Crypt delist route. That route derives the listing from the card and the
+  /// seller, so only the seller's own listing can be cancelled.
+  Future<void> _onCancelCollectorCryptListing(
+    MarketCancelCollectorCryptListing event,
+    Emitter<MarketState> emit,
+  ) {
+    return _flow.prepare(
+      sink: _sink(emit),
+      tracker: _txTracker,
+      build: (me) async {
+        final response = await _apiV2.delistCollectorCryptTx(
+          CollectorCryptDelistTxRequest(seller: me, asset: event.mintAccount),
+        );
+        return [response.result.tx];
+      },
+      toPrep: (txs, _) => _prep(
+        txs,
+        mintAccount: event.mintAccount,
+        actionType: 'cancel-listing',
+        flow: AppFlow.fixedPriceCancel,
+        totalCost: MarketPrice.zero(),
+      ),
+      errorPrefix: 'Failed to prepare cancel',
+    );
+  }
+
+  /// Cancel of the signer's own Tensor listing: the pipeline, copy and cell of
+  /// a Mallow listing cancel, with the transaction built by the Tensor delist
+  /// route. That route reads the listing fresh from chain and refuses any
+  /// signer but its seller.
+  Future<void> _onCancelTensorListing(
+    MarketCancelTensorListing event,
+    Emitter<MarketState> emit,
+  ) {
+    return _flow.prepare(
+      sink: _sink(emit),
+      tracker: _txTracker,
+      build: (me) async {
+        final response = await _apiV2.delistTensorTx(
+          TensorDelistTxRequest(
+            seller: me,
+            asset: event.mintAccount,
+            targetPriorityFeeLamports: _feeConfig.priorityFeeLamports,
+          ),
+        );
+        return [response.result.tx];
+      },
+      toPrep: (txs, _) => _prep(
+        txs,
+        mintAccount: event.mintAccount,
+        actionType: 'cancel-listing',
+        flow: AppFlow.fixedPriceCancel,
+        totalCost: MarketPrice.zero(),
+      ),
+      errorPrefix: 'Failed to prepare cancel',
+    );
+  }
+
   Future<void> _onUpdateListing(
     MarketUpdateListing event,
     Emitter<MarketState> emit,
@@ -1767,27 +1934,20 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     // window flashed a fee line where the shimmering "You'll receive" belongs.
     // Same reason `_onAcceptOffer` emits up front before its gate.
     _emitFlow(emit, const TxFlowPreparing());
-    // Seller-with-bids settle: prepare the proceeds display (gross known now,
-    // amounts resolved later from the simulation in _onSimulate). Winner-claim
-    // and no-bid paths carry no winning bid and fall through to the
-    // network-fee-only sheet.
+    // Seller-with-bids settle: resolve proceeds inputs and the direct-proceeds
+    // gate concurrently when a winning bid is present.
+    final hasWinningBid = event.winningBid != null;
+    final gateFuture = hasWinningBid
+        ? _resolveDirectProceedsGate(event.mintAccount)
+        : null;
     final (proceeds, simInputs) = await _resolveProceedsInputs(
       event.winningBid,
     );
-    // Arithmetic fallback for "You'll receive" when the simulation can't
-    // answer. Only the seller-with-bids path pays for the DAS read — the
-    // winner-claim / no-bid settles carry no proceeds row at all.
-    //
-    // `disablePrimarySplit: false` mirrors auction *creation*'s default
-    // (`AuctionState.disablePrimarySplit`, webapp `createAuctionArgs`): the
-    // flag lives on the auction the seller already created and isn't readable
-    // here, so the estimate assumes the default the app itself lists with. The
-    // simulation, when it succeeds, still overrides this with the real split.
-    final proceedsFallback = proceeds == null
+    final proceedsFallback = proceeds == null || gateFuture == null
         ? null
         : await _estimateSettleProceeds(
             base: proceeds,
-            gate: await _resolveDirectProceedsGate(event.mintAccount),
+            gate: await gateFuture,
             disablePrimarySplit: false,
           );
 
@@ -1885,8 +2045,11 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
       return;
     }
 
+    // Forced past the DAS service's short cache, like the collection read
+    // below: this is the re-check, and what it guards against is exactly a
+    // snapshot from before the asset last changed.
     final assetResult = await Result.guard(
-      () => _dasApi.getAsset(event.mintAccount),
+      () => _dasApi.getAsset(event.mintAccount, forceRefresh: true),
     );
     if (assetResult case ResultFailure(:final error)) {
       _txTracker.clear();
@@ -1923,7 +2086,10 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
             asset.tokenStandard == TokenStandard.cnftV2) &&
         asset.collectionKey != null) {
       try {
-        collectionAsset = await _dasApi.getAsset(asset.collectionKey!);
+        collectionAsset = await _dasApi.getAsset(
+          asset.collectionKey!,
+          forceRefresh: true,
+        );
       } catch (_) {
         // Non-fatal: collection-level freeze/delegates just aren't consulted.
       }
@@ -2043,16 +2209,23 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
         if (ledger) return '$kLedgerSigningStage$progress';
         return isLocal ? '$kLocalSigningLabel$progress' : null;
       },
-      toSuccess: (signature) => MarketSuccessData(
-        explorerUrl: 'https://orbmarkets.io/tx/$signature',
-        actionType: prep.actionType,
-        mintAccount: prep.mintAccount,
-        // Read AFTER execute, so a stale-blockhash rebuild's fresh print keys
-        // are the ones reported (the list is the build closure's own — see
-        // [MarketPrepData.printMintAccounts]). Empty for every non-edition
-        // action.
-        printMintAccounts: List.unmodifiable(prep.printMintAccounts),
-      ),
+      toSuccess: (signature) {
+        // Called once, when the transaction has landed. Whatever DAS said
+        // about this asset before (owner, delegate, frozen, listed in
+        // escrow) is now out of date, so the cached copy goes: the next
+        // eligibility or permission read for it comes from the network.
+        _dasApi.evict(prep.mintAccount);
+        return MarketSuccessData(
+          explorerUrl: 'https://orbmarkets.io/tx/$signature',
+          actionType: prep.actionType,
+          mintAccount: prep.mintAccount,
+          // Read AFTER execute, so a stale-blockhash rebuild's fresh print keys
+          // are the ones reported (the list is the build closure's own — see
+          // [MarketPrepData.printMintAccounts]). Empty for every non-edition
+          // action.
+          printMintAccounts: List.unmodifiable(prep.printMintAccounts),
+        );
+      },
     );
   }
 
@@ -2112,6 +2285,7 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     // success can't idle a newer flow.
     if (_pendingResetSig == current.signature) {
       _pendingResetSig = null;
+      _invalidateAcceptPrepare();
       _txTracker.clear();
       emit(const TxFlowIdle());
     }
@@ -2133,6 +2307,7 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
       return;
     }
     _pendingResetSig = null;
+    _invalidateAcceptPrepare();
     _txTracker.clear();
     emit(const TxFlowIdle());
   }
@@ -2283,17 +2458,38 @@ class MarketBloc extends Bloc<MarketEvent, MarketState> {
     SettleSimInputs inputs,
     Emitter<MarketState> emit,
   ) async {
-    Future<int> preValue(String account) => inputs.isNative
-        ? _rpcService.getBalanceForAddress(account)
-        : _rpcService.getTokenAccountAmount(account);
-
-    final preSeller = await preValue(inputs.sellerAccount);
-    final preFee = await preValue(inputs.feeAccount);
-
-    final sim = await _rpcService.simulateEncodedTransaction(
-      prep.transactionsBase64.first,
-      inspectAccounts: [inputs.sellerAccount, inputs.feeAccount],
-    );
+    final int preSeller;
+    final int preFee;
+    final SimulationResult sim;
+    if (inputs.isNative) {
+      // Batch both native SOL pre-balances into a single `getMultipleAccounts`
+      // call instead of two separate `getBalance` RPCs.
+      final (balances, simResult) = await (
+        _rpcService.getAccountLamportsForAddresses([
+          inputs.sellerAccount,
+          inputs.feeAccount,
+        ]),
+        _rpcService.simulateEncodedTransaction(
+          prep.transactionsBase64.first,
+          inspectAccounts: [inputs.sellerAccount, inputs.feeAccount],
+        ),
+      ).wait;
+      preSeller = balances[inputs.sellerAccount] ?? 0;
+      preFee = balances[inputs.feeAccount] ?? 0;
+      sim = simResult;
+    } else {
+      final simResults = await Future.wait<Object>([
+        _rpcService.getTokenAccountAmount(inputs.sellerAccount),
+        _rpcService.getTokenAccountAmount(inputs.feeAccount),
+        _rpcService.simulateEncodedTransaction(
+          prep.transactionsBase64.first,
+          inspectAccounts: [inputs.sellerAccount, inputs.feeAccount],
+        ),
+      ]);
+      preSeller = simResults[0] as int;
+      preFee = simResults[1] as int;
+      sim = simResults[2] as SimulationResult;
+    }
 
     final post = state;
     if (post is! TxFlowReady<MarketPrepData, MarketSuccessData>) return;

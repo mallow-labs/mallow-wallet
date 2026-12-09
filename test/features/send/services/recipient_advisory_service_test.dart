@@ -158,6 +158,47 @@ void main() {
         RecipientAdvisoryKind.programAddress,
       );
     });
+
+    test('a failed read is not cached: the next check reads the chain again '
+        'and warns about the token account', () async {
+      var calls = 0;
+      when(
+        () => solana.getAccountInfo(
+          any(),
+          encoding: any(named: 'encoding'),
+          dataSlice: any(named: 'dataSlice'),
+        ),
+      ).thenAnswer((_) async {
+        calls++;
+        if (calls == 1) throw Exception('timeout');
+        return account(TokenProgram.programId);
+      });
+
+      expect(await detect(Chain.solana, wallet), isNull);
+      expect(
+        (await detect(Chain.solana, wallet))?.kind,
+        RecipientAdvisoryKind.tokenAccount,
+      );
+      expect(calls, 2);
+    });
+
+    test(
+      'an answer every read contributed to is served from the cache',
+      () async {
+        stubAccount(account(TokenProgram.programId));
+
+        await detect(Chain.solana, wallet);
+        await detect(Chain.solana, wallet);
+
+        verify(
+          () => solana.getAccountInfo(
+            any(),
+            encoding: any(named: 'encoding'),
+            dataSlice: any(named: 'dataSlice'),
+          ),
+        ).called(1);
+      },
+    );
   });
 
   group('Ethereum', () {
@@ -212,6 +253,48 @@ void main() {
       when(() => ethereum.getNonce(any())).thenThrow(Exception('boom'));
 
       expect(await detect(Chain.ethereum, address), isNull);
+    });
+
+    test('a failed code read is not cached as "no warning": the next check '
+        'asks again and warns about the contract', () async {
+      var codeCalls = 0;
+      when(() => ethereum.hasContractCode(any())).thenAnswer((_) async {
+        codeCalls++;
+        if (codeCalls == 1) throw Exception('timeout');
+        return true;
+      });
+      when(
+        () => ethereum.getBalance(any()),
+      ).thenAnswer((_) async => BigInt.from(1000));
+      when(() => ethereum.getNonce(any())).thenAnswer((_) async => 3);
+
+      expect(await detect(Chain.ethereum, address), isNull);
+      expect(
+        (await detect(Chain.ethereum, address))?.kind,
+        RecipientAdvisoryKind.contract,
+      );
+      expect(codeCalls, 2);
+    });
+
+    test('a failed balance or nonce read is not cached either', () async {
+      var nonceCalls = 0;
+      when(
+        () => ethereum.hasContractCode(any()),
+      ).thenAnswer((_) async => false);
+      when(
+        () => ethereum.getBalance(any()),
+      ).thenAnswer((_) async => BigInt.zero);
+      when(() => ethereum.getNonce(any())).thenAnswer((_) async {
+        nonceCalls++;
+        if (nonceCalls == 1) throw Exception('timeout');
+        return 0;
+      });
+
+      expect(await detect(Chain.ethereum, address), isNull);
+      expect(
+        (await detect(Chain.ethereum, address))?.kind,
+        RecipientAdvisoryKind.unfunded,
+      );
     });
 
     test('all three reads are dispatched before any is awaited, so this '

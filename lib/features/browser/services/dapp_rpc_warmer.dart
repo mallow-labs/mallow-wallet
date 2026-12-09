@@ -67,9 +67,18 @@ class DappRpcWarmer {
     _tick();
   }
 
-  void dispose() {
+  /// Stops warming and clears tracked dApp activity when the browser closes so
+  /// the 45s keep-alive timer does not outlive the browser or speculatively
+  /// re-warm old namespaces on the next browser open.
+  void clearActivity() {
+    _activity.clear();
+    _warmed.clear();
     _timer?.cancel();
     _timer = null;
+  }
+
+  void dispose() {
+    clearActivity();
   }
 
   void _schedule() => _timer ??= Timer.periodic(interval, (_) => _tick());

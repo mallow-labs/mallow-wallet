@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:injectable/injectable.dart';
 
+import '../network/kept_alive_http.dart';
 import '../services/preferences_service.dart';
 import 'environment.dart';
 import 'system_status.dart';
@@ -60,7 +61,14 @@ class SystemStatusService {
     this._prefs, {
     Dio? dio,
     DateTime Function()? now,
-  }) : _dio = dio ?? Dio(),
+  }) : _dio =
+           dio ??
+           keptAliveDio(
+             BaseOptions(
+               connectTimeout: const Duration(seconds: 15),
+               receiveTimeout: const Duration(seconds: 15),
+             ),
+           ),
        _now = now ?? DateTime.now;
 
   final PreferencesService _prefs;

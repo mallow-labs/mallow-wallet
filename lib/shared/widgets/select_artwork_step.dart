@@ -415,6 +415,8 @@ class _ArtworkGrid extends StatelessWidget {
 
     return GridView.builder(
       padding: EdgeInsets.zero,
+      addAutomaticKeepAlives: false,
+      addRepaintBoundaries: false,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 2,
         mainAxisSpacing: 16,

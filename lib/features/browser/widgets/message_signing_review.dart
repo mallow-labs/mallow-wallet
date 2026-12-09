@@ -297,6 +297,7 @@ class MessageSigningReview extends StatelessWidget {
 
   Widget _message(BuildContext context, ReviewWalletIdentity identity) {
     final colors = context.mallowColors;
+    final unverified = ReviewUnverifiedSender.of(context);
     final text = review.text;
     return SigningReviewLayout(
       footer: ReviewDecisionBar(
@@ -312,8 +313,17 @@ class MessageSigningReview extends StatelessWidget {
         const SizedBox(height: 18),
         const ReviewTitle('Sign a message'),
         const SizedBox(height: 8),
+        // A request that came by link names its own sender: there is no
+        // website the wallet can vouch for, and the review says so.
+        if (unverified) ...[
+          ReviewUnverifiedSenderNotice(
+            key: const Key('review-sender-notice'),
+            host: _origin.host,
+          ),
+          const SizedBox(height: 8),
+        ],
         ReviewInfoLine(
-          '${_origin.host} is asking for your signature. It is not a transaction and costs nothing to sign, but a message signature can authorize off-chain actions, orders, or future asset movement. Only sign if you trust this website.',
+          '${_origin.host} is asking for your signature. It is not a transaction and costs nothing to sign, but a message signature can authorize off-chain actions, orders, or future asset movement. Only sign if you trust ${unverified ? 'whoever sent this request' : 'this website'}.',
           iconColor: colors.warning,
         ),
         const SizedBox(height: 4),

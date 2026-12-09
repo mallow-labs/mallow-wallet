@@ -31,8 +31,10 @@ regenerates the Dart client from it.
 The API is split across two services. `API_BASE_URL` serves the older one —
 which carries three path prefixes, not one: `/v1`, `/v0` (where session login
 lives, along with likes, follows and wallet linking), and a few unversioned
-routes such as `/home`. `API_V2_BASE_URL` serves `/v2`, the transaction
-builders and the on-chain reads. The two are configured separately so they can
+routes such as `/home`. `API_V2_BASE_URL` points at the Rust service's
+`/v2`, and the app reaches its `/v3` as the sibling of that segment: `/v3` for
+the transaction builders, the on-chain reads and the quotes, `/v2` for the
+app's own routes (portfolio, activity, session, social vault, remote config). The two are configured separately so they can
 point at different services. Implement every prefix the spec declares — a
 backend that serves only `/v1` cannot log a user in. See [api.md](api.md).
 
@@ -138,6 +140,7 @@ traffic and the logs are both yours.
 | **Google sign-in** | `GOOGLE_SERVER_CLIENT_ID`, `GOOGLE_IOS_CLIENT_ID` | Continue with Google reports it is unavailable. The backend's social-vault routes must accept these clients' ID tokens |
 | **Sign in with Apple** | `APPLE_SERVICES_ID` (Android only), plus the backend's Apple relay (`/v2/social-vault/apple/callback`, which Apple's servers call, not the app) and the site's `/auth/apple` page, claimed by the app as a verified App Link | Continue with Apple is unavailable on Android. With the variable set but App Link verification unhealthy for the installed package, the sign-in opens Apple's page and ends as a cancel. iOS needs only the Sign in with Apple entitlement |
 | **Passkeys** | `PASSKEY_RP_ID` | No passkeys: Google and Apple wallets rely on the platform backup alone, and the web cannot open them |
+| **App attestation** (Apple App Attest, Google Play Integrity) | `PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER` (Android only; iOS needs none) | Nothing, unless your backend protects an action with a device proof. Then a device that cannot attest gets no proof, and your backend decides what that means. Only such an action contacts the vendors: on iOS, Apple once per install to attest the app's key (registered with your backend through a challenge), with each proof then made on the device; on Android, Google Play services for each proof, with the request's digest. Neither vendor receives the request itself |
 | **Sentry** | `SENTRY_DSN` | No crash reports. Everything else works |
 | **WalletConnect** (Reown Cloud) | `WALLETCONNECT_PROJECT_ID` | WalletConnect is hidden: no entry point shows and a `wc:` link only shows a notice that WalletConnect is not available. Create the project as a *wallet* and list the app's bundle and package ids on it. The app then talks to Reown's relay and Verify service only; SDK telemetry is switched off in code |
 

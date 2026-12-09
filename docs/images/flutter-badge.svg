@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="109" height="20" role="img" aria-label="Flutter: 3.44.8">
+  <title>Flutter: 3.44.8</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
+    <stop offset="1" stop-opacity=".1"/>
+  </linearGradient>
+  <clipPath id="r">
+    <rect width="109" height="20" rx="3"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="64" height="20" fill="#555"/>
+    <rect x="64" width="45" height="20" fill="#02569b"/>
+    <rect width="109" height="20" fill="url(#s)"/>
+  </g>
+  <g transform="translate(5 3) scale(0.583333)" fill="#fff" aria-hidden="true">
+    <path d="M14.314 0L2.3 12 6 15.7 21.684.013h-7.357zm.014 11.072L7.857 17.53l6.47 6.47H21.7l-6.46-6.468 6.46-6.46h-7.37z"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">
+    <g transform="scale(.1)">
+      <text x="415" y="150" fill="#010101" fill-opacity=".3" textLength="370" aria-hidden="true">Flutter</text>
+      <text x="415" y="140" textLength="370">Flutter</text>
+      <text x="855" y="150" fill="#010101" fill-opacity=".3" textLength="350" aria-hidden="true">3.44.8</text>
+      <text x="855" y="140" textLength="350">3.44.8</text>
+    </g>
+  </g>
+</svg>

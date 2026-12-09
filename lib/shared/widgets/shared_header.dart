@@ -494,11 +494,8 @@ class _WalletValueState extends State<_WalletValue>
           mainMetrics.baseline - centsBaseline,
         );
 
-        return AnimatedBuilder(
-          animation: _pulseAnimation,
-          builder: (context, child) {
-            return Opacity(opacity: _pulseAnimation.value, child: child);
-          },
+        return FadeTransition(
+          opacity: _pulseAnimation,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => NavBarState.selectedTab.value = MallowNavTab.tokens,

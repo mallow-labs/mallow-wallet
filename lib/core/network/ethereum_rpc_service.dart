@@ -68,6 +68,38 @@ class EthereumRpcService {
   /// created; only [getSuggestedGasFees] uses it.
   final http.Client _gasHttpClient = IOClient(keptAliveHttpClient());
 
+  /// Session cache of addresses confirmed to hold deployed contract bytecode
+  /// (lowercased). Non-empty code is immutable in practice (EIP-6780), so
+  /// caching positive hits avoids repeating `eth_getCode` across send/advisory
+  /// flows while never pinning EOAs that could deploy later.
+  final Set<String> _knownContracts = {};
+  static const _maxKnownContracts = 256;
+
+  /// Short-TTL cache + in-flight deduplication for Infura `suggestedGasFees`
+  /// so Max tap → Review tap and concurrent `gasMarket()` + `prepare()` calls
+  /// share a single GET and skip redundant `eth_getBlockByNumber` reads.
+  static const _gasApiCacheTtl = Duration(seconds: 10);
+  ({Map<String, dynamic> data, DateTime expiresAt})? _suggestedGasFeesCache;
+  Future<Map<String, dynamic>>? _suggestedGasFeesInFlight;
+
+  /// Returns the currently fresh or in-flight `suggestedGasFees` payload if
+  /// one has already been requested, or `null` when no gas-market fetch is
+  /// active. Never starts a new network request on its own.
+  Future<Map<String, dynamic>?>? get activeSuggestedGasFees {
+    final cached = _suggestedGasFeesCache;
+    if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+      return Future.value(cached.data);
+    }
+    final inFlight = _suggestedGasFeesInFlight;
+    if (inFlight != null) {
+      return inFlight.then<Map<String, dynamic>?>(
+        (d) => d,
+        onError: (_) => null,
+      );
+    }
+    return null;
+  }
+
   /// Opens two connections to the simulation endpoint, for the simulation
   /// and the gas tiers a review requests from it together. Best effort.
   Future<void> warmConnections() async {
@@ -166,10 +198,19 @@ class EthereumRpcService {
   /// True when [address] is a contract (has deployed code) rather than an EOA.
   /// Drives the "recipient is a contract" heads-up before an NFT `safeTransferFrom`.
   Future<bool> hasContractCode(String address) async {
+    final key = address.toLowerCase();
+    if (_knownContracts.contains(key)) return true;
     final code = await _guard(
       () => _client.getCode(EthereumAddress.fromHex(address)),
     );
-    return code.isNotEmpty;
+    if (code.isNotEmpty) {
+      _knownContracts.add(key);
+      if (_knownContracts.length > _maxKnownContracts) {
+        _knownContracts.remove(_knownContracts.first);
+      }
+      return true;
+    }
+    return false;
   }
 
   static const String _erc721OwnerOfAbi =
@@ -273,7 +314,22 @@ class EthereumRpcService {
   /// non-200 (e.g. proxy 401/403/429 or an Infura error), and before any request
   /// when `EVM_GAS_API_URL` is unset — the endpoint has no default, so an
   /// unconfigured build must say so rather than call a guessed URL.
-  Future<Map<String, dynamic>> getSuggestedGasFees() async {
+  Future<Map<String, dynamic>> getSuggestedGasFees() {
+    final cached = _suggestedGasFeesCache;
+    if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+      return Future.value(cached.data);
+    }
+    final inFlight = _suggestedGasFeesInFlight;
+    if (inFlight != null) return inFlight;
+
+    final future = _fetchSuggestedGasFees().whenComplete(() {
+      _suggestedGasFeesInFlight = null;
+    });
+    _suggestedGasFeesInFlight = future;
+    return future;
+  }
+
+  Future<Map<String, dynamic>> _fetchSuggestedGasFees() async {
     final base = Config.ethereumGasApiBaseUrl;
     if (base.isEmpty) {
       throw const EthereumRpcException(
@@ -295,7 +351,12 @@ class EthereumRpcService {
         'gas API ${response.statusCode}: ${response.body}',
       );
     }
-    return jsonDecode(response.body) as Map<String, dynamic>;
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    _suggestedGasFeesCache = (
+      data: decoded,
+      expiresAt: DateTime.now().add(_gasApiCacheTtl),
+    );
+    return decoded;
   }
 
   /// Simulate the fully-formed EVM transfer via the mallow proxy's Alchemy
@@ -389,6 +450,24 @@ class EthereumRpcService {
   Future<String> sendRawTransaction(Uint8List signed) =>
       _guard(() => _client.sendRawTransaction(signed));
 
+  /// Best-effort inclusion wait returning the mined [TransactionReceipt] once
+  /// it appears, or throwing [EvmInclusionTimeoutException] when [timeout]
+  /// elapses. Returning the receipt lets callers inspect logs directly without
+  /// issuing a duplicate `eth_getTransactionReceipt` RPC call.
+  Future<TransactionReceipt> waitForReceipt(
+    String hash, {
+    Duration timeout = const Duration(seconds: 60),
+    Duration interval = const Duration(seconds: 3),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      final receipt = await getTransactionReceipt(hash).catchError((_) => null);
+      if (receipt != null) return receipt;
+      await Future<void>.delayed(interval);
+    }
+    throw const EvmInclusionTimeoutException();
+  }
+
   /// Best-effort inclusion wait — polls for the receipt until it appears or
   /// [timeout] elapses. Mirrors the Tezos/Solana confirmation loop: the tx is
   /// already broadcast, so a timeout does not undo it (the caller returns the
@@ -404,13 +483,7 @@ class EthereumRpcService {
     Duration timeout = const Duration(seconds: 60),
     Duration interval = const Duration(seconds: 3),
   }) async {
-    final deadline = DateTime.now().add(timeout);
-    while (DateTime.now().isBefore(deadline)) {
-      final receipt = await getTransactionReceipt(hash).catchError((_) => null);
-      if (receipt != null) return;
-      await Future<void>.delayed(interval);
-    }
-    throw const EvmInclusionTimeoutException();
+    await waitForReceipt(hash, timeout: timeout, interval: interval);
   }
 
   /// Wrap web3dart/transport errors in an [EthereumRpcException] carrying a

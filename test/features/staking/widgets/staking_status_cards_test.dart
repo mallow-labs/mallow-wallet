@@ -97,6 +97,11 @@ void main() {
     int activatingLamports = 0,
     int deactivatingLamports = 0,
     int inactiveLamports = 0,
+    Map<String, dynamic>? currentSeason = const {
+      'season': 3,
+      'label': 'Season 3',
+      'rewardPool': 1000.0,
+    },
   }) => StakingDataResponse.fromJson({
     'nativeApy': 0.07,
     'liquidApy': 0.05,
@@ -114,7 +119,7 @@ void main() {
         'deactivating': deactivatingLamports,
       },
     },
-    'currentSeason': {'season': 3, 'label': 'Season 3', 'rewardPool': 1000.0},
+    'currentSeason': currentSeason,
     'leaderboard': <Map<String, dynamic>>[],
   });
 
@@ -203,6 +208,40 @@ void main() {
 
       await disposeForm(tester);
     });
+
+    // The cell reads the wallet's compressed SMORES balance, not the season.
+    // Rewards from a past season stay claimable when the API reports no
+    // reward season, so the season must not gate it.
+    for (final (name, season) in <(String, Map<String, dynamic>?)>[
+      ('a null season', null),
+      (
+        'a season with an empty reward pool',
+        {'season': 7, 'label': 'Season 7', 'rewardPool': 0},
+      ),
+    ]) {
+      testWidgets('claimable SMORES keep their cell and Claim with $name', (
+        tester,
+      ) async {
+        await pumpForm(
+          tester,
+          StakingState(
+            data: stakingData(currentSeason: season),
+            smoresClaimableRaw: 1250000000,
+          ),
+        );
+
+        expect(find.text('Your Rewards'), findsOneWidget);
+        expect(find.text('1,250 SMORES'), findsOneWidget);
+
+        await tester.tap(find.text('Claim'));
+        await tester.pumpAndSettle();
+        verify(
+          () => stakingBloc.add(const StakingEvent.claimRewards()),
+        ).called(1);
+
+        await disposeForm(tester);
+      });
+    }
   });
 
   group('activating stake on the unstake tab', () {

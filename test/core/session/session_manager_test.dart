@@ -1062,6 +1062,192 @@ void main() {
     });
   });
 
+  group('adoptImportedProfile (first import)', () {
+    // The state a first import leaves behind: wallets on the device, one of
+    // them selected, and no session beyond that.
+    void stubDevice(
+      List<WalletInfo> wallets, {
+      required String selected,
+      required List<ProfileGroup> profiles,
+    }) {
+      when(() => repo.getAllWallets()).thenAnswer((_) async => wallets);
+      when(() => repo.getAccountViews()).thenAnswer(
+        (_) async => [
+          for (final w in wallets) _account([w], id: w.accountId!),
+        ],
+      );
+      when(
+        () => storage.loadSelectedWalletId(),
+      ).thenAnswer((_) async => selected);
+      when(() => storage.storeActiveProfileId(any())).thenAnswer((_) async {});
+      when(
+        () => profileLookup.bulkLookup(any()),
+      ).thenAnswer((_) async => const BulkLookupResult());
+      when(
+        () => profileLookup.lastResponse,
+      ).thenReturn(_MockBulkUserLookupResponse());
+      when(
+        () => profileLookup.buildProfileGroups(any(), any()),
+      ).thenReturn((profiles, const ProfileGroup(wallets: [], isAnon: true)));
+    }
+
+    test('starts the session on the profile the imported wallet belongs to, '
+        'signing with that wallet', () async {
+      final w1 = _sol('w1', 'ADDR_1');
+      // A linked address the user did not import: a placeholder in the group.
+      const linked = WalletInfo(
+        id: 'view-only:ADDR_2',
+        address: 'ADDR_2',
+        name: 'linked',
+        walletType: WalletType.viewOnly,
+        chain: 'solana',
+      );
+      stubDevice(
+        [w1],
+        selected: 'w1',
+        profiles: [
+          ProfileGroup(
+            wallets: [w1, linked],
+            isAnon: false,
+            userId: 'alice',
+            username: 'alice',
+          ),
+        ],
+      );
+
+      expect(await session.adoptImportedProfile(), isTrue);
+
+      // Why: the user imported a key that IS a profile, so the app opens on
+      // the profile (all its wallets in scope), not on "Account 01".
+      expect(session.isProfileMode, isTrue);
+      expect(session.activeProfile?.username, 'alice');
+      expect(session.sessionWallets.map((w) => w.address), [
+        'ADDR_1',
+        'ADDR_2',
+      ]);
+      verify(() => storage.storeActiveProfileId('alice')).called(1);
+      verify(() => walletManager.switchWalletById('w1')).called(1);
+    });
+
+    test('prefers the profile holding the selected wallet over another '
+        'profile on the device', () async {
+      final w1 = _sol('w1', 'ADDR_1');
+      final w2 = _sol('w2', 'ADDR_2', account: 'acc-2');
+      stubDevice(
+        [w1, w2],
+        selected: 'w2',
+        profiles: [
+          ProfileGroup(
+            wallets: [w1],
+            isAnon: false,
+            userId: 'alice',
+            username: 'alice',
+          ),
+          ProfileGroup(
+            wallets: [w2],
+            isAnon: false,
+            userId: 'bob',
+            username: 'bob',
+          ),
+        ],
+      );
+
+      await session.adoptImportedProfile();
+
+      expect(session.activeProfile?.username, 'bob');
+    });
+
+    test('falls back to the first profile when the selected wallet has '
+        'none', () async {
+      final w1 = _sol('w1', 'ADDR_1');
+      final w2 = _sol('w2', 'ADDR_2', account: 'acc-2');
+      stubDevice(
+        [w1, w2],
+        selected: 'w1',
+        profiles: [
+          ProfileGroup(
+            wallets: [w2],
+            isAnon: false,
+            userId: 'bob',
+            username: 'bob',
+          ),
+        ],
+      );
+
+      // Why: a profile was imported, so it is the default even though the
+      // first wallet is not part of it.
+      expect(await session.adoptImportedProfile(), isTrue);
+      expect(session.activeProfile?.username, 'bob');
+    });
+
+    test(
+      'leaves the session alone when no imported wallet has a profile',
+      () async {
+        final w1 = _sol('w1', 'ADDR_1');
+        stubDevice([w1], selected: 'w1', profiles: const []);
+
+        expect(await session.adoptImportedProfile(), isFalse);
+
+        expect(session.isProfileMode, isFalse);
+        verifyNever(() => walletManager.switchWalletById(any()));
+        verifyNever(() => storage.storeLoginMode(any()));
+      },
+    );
+
+    test(
+      'a failed lookup leaves the session alone and does not throw',
+      () async {
+        final w1 = _sol('w1', 'ADDR_1');
+        stubDevice([w1], selected: 'w1', profiles: const []);
+        when(
+          () => profileLookup.bulkLookup(any()),
+        ).thenThrow(Exception('offline'));
+
+        expect(await session.adoptImportedProfile(), isFalse);
+        expect(session.isProfileMode, isFalse);
+      },
+    );
+
+    test('gives up after the timeout, so an offline first run is not held '
+        'up', () async {
+      final w1 = _sol('w1', 'ADDR_1');
+      stubDevice([w1], selected: 'w1', profiles: const []);
+      when(() => profileLookup.bulkLookup(any())).thenAnswer(
+        (_) => Future<BulkLookupResult>.delayed(
+          const Duration(seconds: 30),
+          () => const BulkLookupResult(),
+        ),
+      );
+
+      final adopted = await session.adoptImportedProfile(
+        timeout: const Duration(milliseconds: 20),
+      );
+
+      expect(adopted, isFalse);
+      expect(session.isProfileMode, isFalse);
+    });
+
+    test('does nothing when a profile session is already active (the profile '
+        'import set it)', () async {
+      final w1 = _sol('w1', 'ADDR_1');
+      stubDevice([w1], selected: 'w1', profiles: const []);
+      await session.switchToProfile(
+        ProfileGroup(
+          wallets: [w1],
+          isAnon: false,
+          userId: 'alice',
+          username: 'alice',
+        ),
+      );
+      clearInteractions(profileLookup);
+
+      expect(await session.adoptImportedProfile(), isTrue);
+
+      verifyNever(() => profileLookup.bulkLookup(any()));
+      expect(session.activeProfile?.username, 'alice');
+    });
+  });
+
   group('warmProfileLookup', () {
     test('warms the bulk lookup for every local wallet when cold', () async {
       final w1 = _sol('w1', 'ADDR_1');

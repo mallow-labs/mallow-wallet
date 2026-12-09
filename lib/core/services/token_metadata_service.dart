@@ -85,6 +85,12 @@ class TokenMetadataService {
   /// persisted — a failure must not survive the process it happened in.
   final Map<String, DateTime> _failedAt = {};
 
+  /// Microtask-batched DAS lookups: when an Activity page mounts several rows
+  /// with uncached Solana mints on the same frame, they coalesce into a single
+  /// `getAssetBatchRaw` call instead of N individual `getAsset` calls.
+  final Map<String, Completer<Map<String, dynamic>?>> _dasBatchPending = {};
+  bool _dasBatchScheduled = false;
+
   /// Whether [mint] has to go through DAS before it can be rendered.
   ///
   /// False for registry mints (nothing to look up) and for non-Solana chains:
@@ -198,8 +204,9 @@ class TokenMetadataService {
       // Local first: the verified list is already on disk for most fungibles
       // the user can have traded, and it carries the same three fields DAS
       // would be asked for.
-      final entry =
-          await _fromVerifiedList(mint) ?? _parse(await _das.getAssetRaw(mint));
+      final local = await _fromVerifiedList(mint);
+      final raw = local == null ? await _fetchDasRawBatched(mint) : null;
+      final entry = local ?? (raw == null ? null : _parse(raw));
       if (entry == null) {
         _failedAt[mint] = clock();
         return null;
@@ -218,6 +225,60 @@ class TokenMetadataService {
       return _cache[mint]?.toToken(mint);
     } finally {
       unawaited(_inFlight.remove(mint)?.then<void>((_) {}));
+    }
+  }
+
+  /// Coalesces concurrent DAS `getAsset` misses triggered in the same
+  /// microtask turn into a single `getAssetBatchRaw` call. Falls back to
+  /// individual `getAssetRaw` when only one mint is queued or if the batch
+  /// endpoint errors.
+  Future<Map<String, dynamic>?> _fetchDasRawBatched(String mint) {
+    final existing = _dasBatchPending[mint];
+    if (existing != null) return existing.future;
+    final completer = Completer<Map<String, dynamic>?>();
+    _dasBatchPending[mint] = completer;
+    if (!_dasBatchScheduled) {
+      _dasBatchScheduled = true;
+      scheduleMicrotask(_flushDasBatch);
+    }
+    return completer.future;
+  }
+
+  Future<void> _flushDasBatch() async {
+    _dasBatchScheduled = false;
+    final batch = Map<String, Completer<Map<String, dynamic>?>>.of(
+      _dasBatchPending,
+    );
+    _dasBatchPending.clear();
+    if (batch.isEmpty) return;
+
+    if (batch.length == 1) {
+      final entry = batch.entries.single;
+      try {
+        entry.value.complete(await _das.getAssetRaw(entry.key));
+      } catch (e, st) {
+        entry.value.completeError(e, st);
+      }
+      return;
+    }
+
+    try {
+      final results = await _das.getAssetBatchRaw(batch.keys.toList());
+      for (final entry in batch.entries) {
+        entry.value.complete(results[entry.key]);
+      }
+    } catch (_) {
+      // Fall back to individual reads if the batch call fails (or is unstubbed
+      // in a single-mint test).
+      await Future.wait(
+        batch.entries.map((entry) async {
+          try {
+            entry.value.complete(await _das.getAssetRaw(entry.key));
+          } catch (e, st) {
+            entry.value.completeError(e, st);
+          }
+        }),
+      );
     }
   }
 
@@ -319,9 +380,29 @@ class TokenMetadataService {
     }
   }
 
-  Future<void> _persist() => _prefs.setTokenMetadataCache(
-    jsonEncode({for (final e in _cache.entries) e.key: e.value.toJson()}),
-  );
+  Future<void>? _pendingPersist;
+  bool _persistDirty = false;
+
+  Future<void> _persist() {
+    _persistDirty = true;
+    // Coalesce bursts of concurrently-resolved mints into a single JSON encode
+    // + SharedPreferences write on the next microtask, without adding a timer
+    // delay to callers.
+    return _pendingPersist ??= Future<void>.microtask(_flushPersist);
+  }
+
+  Future<void> _flushPersist() async {
+    try {
+      while (_persistDirty) {
+        _persistDirty = false;
+        await _prefs.setTokenMetadataCache(
+          jsonEncode({for (final e in _cache.entries) e.key: e.value.toJson()}),
+        );
+      }
+    } finally {
+      _pendingPersist = null;
+    }
+  }
 }
 
 class _CachedToken {

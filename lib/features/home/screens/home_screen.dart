@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../social_vault/widgets/social_vault_attention_banner.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/services/avatar_service.dart';
+import '../../../core/services/feature_slots.dart';
 import '../../../di.dart';
 import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/widgets/mallow_refresh_indicator.dart';
@@ -121,6 +122,13 @@ class _HomeScreenState extends State<HomeScreen> {
                       // recoverable as it should be (no passkey).
                       const SliverToBoxAdapter(
                         child: SocialVaultAttentionBanner(),
+                      ),
+                      // An optional feature's banner, when one is registered
+                      // and has something to show.
+                      SliverToBoxAdapter(
+                        child: FeatureSlotView(
+                          slot: sl<FeatureSlots>().homeBanner,
+                        ),
                       ),
                       // 2. Daily spotlight
                       if (homeState.spotlightArtworks.isNotEmpty)
@@ -274,6 +282,8 @@ class _HomeScreenState extends State<HomeScreen> {
       height: 180,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        addAutomaticKeepAlives: false,
+        addRepaintBoundaries: false,
         padding: const EdgeInsets.symmetric(horizontal: MallowTheme.spacing20),
         itemCount: curations.length,
         separatorBuilder: (_, _) =>
@@ -318,6 +328,8 @@ class _HomeScreenState extends State<HomeScreen> {
       height: 180,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        addAutomaticKeepAlives: false,
+        addRepaintBoundaries: false,
         padding: const EdgeInsets.symmetric(horizontal: MallowTheme.spacing20),
         itemCount: categories.length,
         separatorBuilder: (_, _) =>
@@ -362,6 +374,8 @@ class _HomeScreenState extends State<HomeScreen> {
       height: 122,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        addAutomaticKeepAlives: false,
+        addRepaintBoundaries: false,
         padding: const EdgeInsets.symmetric(horizontal: MallowTheme.spacing20),
         itemCount: artists.length,
         separatorBuilder: (_, _) =>
@@ -392,6 +406,8 @@ class _HomeScreenState extends State<HomeScreen> {
       height: 210,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        addAutomaticKeepAlives: false,
+        addRepaintBoundaries: false,
         padding: const EdgeInsets.symmetric(horizontal: MallowTheme.spacing20),
         itemCount: listings.length,
         separatorBuilder: (_, _) =>
@@ -447,6 +463,8 @@ class _HomeScreenState extends State<HomeScreen> {
       height: 180,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        addAutomaticKeepAlives: false,
+        addRepaintBoundaries: false,
         padding: const EdgeInsets.symmetric(horizontal: MallowTheme.spacing20),
         itemCount: collections.length,
         separatorBuilder: (_, _) =>

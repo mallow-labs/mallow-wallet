@@ -45,8 +45,9 @@ class Mint1Of1Screen extends StatelessWidget {
             ..add(const MintEvent.started()),
         ),
         BlocProvider<TokenBalanceBloc>(
-          create: (_) =>
-              sl<TokenBalanceBloc>()..add(const TokenBalanceEvent.load()),
+          create: (_) => sl<TokenBalanceBloc>()
+            ..solanaOnly = true
+            ..add(const TokenBalanceEvent.load()),
         ),
       ],
       child: const _Mint1Of1View(),

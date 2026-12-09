@@ -66,7 +66,9 @@ import '../../market/services/analytics_failure_reason.dart';
 import '../../market/services/edition_buy_routing.dart';
 import '../../market/widgets/opensea_purchase_sheet.dart';
 import '../../market/widgets/opensea_listing_sheet.dart';
+import '../../market/widgets/collector_crypt_purchase_sheet.dart';
 import '../../market/widgets/magic_eden_purchase_sheet.dart';
+import '../../market/widgets/tensor_purchase_sheet.dart';
 import '../../market/services/market_bloc.dart';
 import '../../market/widgets/market_pipeline_sheet_view.dart';
 import '../../portfolio/services/portfolio_bloc.dart'
@@ -124,6 +126,8 @@ import '../widgets/sheets/artwork_buy_sheet.dart';
 import '../widgets/sheets/artwork_connect_wallet_sheet.dart';
 import '../widgets/sheets/artwork_import_wallet_sheet.dart';
 import '../widgets/sheets/artwork_external_link_sheet.dart';
+import '../widgets/sheets/artwork_collector_crypt_owner_sheet.dart';
+import '../widgets/sheets/artwork_tensor_owner_sheet.dart';
 import '../widgets/sheets/artwork_owner_listed_sheet.dart';
 import '../widgets/sheets/artwork_owner_sheet.dart';
 import '../widgets/sheets/artwork_raffle_sheet.dart';
@@ -219,6 +223,10 @@ class _ArtworkDetailViewState extends State<_ArtworkDetailView> {
   /// asset or its collection. A listenable so a bid sheet already open picks up a
   /// read that finishes late. A failed read leaves it alone.
   final _corePermanentDelegate = ValueNotifier<bool>(false);
+
+  /// Whether that read put the asset in a collection exempt from the buy
+  /// sheets' delegate warning. Set with [_corePermanentDelegate].
+  bool _coreListingDelegateWarningExempt = false;
   String? _permissionsLoadKey;
   int _permissionsLoadGeneration = 0;
   ArtworkPermissions? _resolvedOptionsPermissions;
@@ -1028,8 +1036,13 @@ class _ArtworkDetailViewState extends State<_ArtworkDetailView> {
                         onSendArtwork: _handleTransfer,
                         onUpdateListing: _onUpdateListing,
                         onCancelListing: _onCancelListing,
+                        onCancelCollectorCryptListing:
+                            _onCancelCollectorCryptListing,
+                        onCancelTensorListing: _onCancelTensorListing,
                         onPlaceBid: _onPlaceBid,
                         hasCorePermanentDelegate: _corePermanentDelegate.value,
+                        coreListingDelegateWarningExempt:
+                            _coreListingDelegateWarningExempt,
                         onCancelAuction: _onCancelAuction,
                         onSettleAuction: _onSettleAuction,
                         onAuctionEnded: _onAuctionEnded,

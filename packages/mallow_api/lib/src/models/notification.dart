@@ -114,6 +114,19 @@ enum NotificationType {
   @JsonValue(50)
   newSubscriber,
 
+  /// A wallet on this device received a token, an artwork or several assets.
+  ///
+  /// 51 and 52 are backend types this client has no row for; they decode to
+  /// [unknown]. The backend lists these rows only for a request that sends
+  /// `includeTransfers=true`.
+  @JsonValue(53)
+  assetReceived,
+
+  /// The terms are changing on `data.effectiveDate` (`YYYY-MM-DD`). In-app
+  /// only: the backend sends no push for it.
+  @JsonValue(54)
+  termsUpdated,
+
   /// Any type the backend ships that this client doesn't know yet.
   ///
   /// Deliberately has no `@JsonValue`: it is only ever produced by

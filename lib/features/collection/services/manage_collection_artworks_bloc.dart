@@ -201,10 +201,13 @@ class ManageCollectionArtworksBloc
     _collectionMint = event.collectionMint;
     emit(state.copyWith(isLoading: true, loadError: null));
     try {
-      // Resolve the parent collection first: its token standard both scopes the
-      // candidate query (a mismatched-standard asset 400s the whole edit batch)
-      // and decides the master-edition split. Best-effort — a brand-new
-      // collection may not be indexed yet.
+      // Fetch the parent collection (for its token standard) and current
+      // member mints in parallel — member lookup only needs collectionMint.
+      // Candidates depend on the parent's standard, so they run once the
+      // collection resolves while memberMints continues in parallel.
+      final memberMintsFuture = _profile.getCollectionMintAccounts(
+        event.collectionMint,
+      );
       final collection = await _profile.getCollectionByMint(
         event.collectionMint,
       );
@@ -213,18 +216,8 @@ class ManageCollectionArtworksBloc
           standard == TokenStandard.core ||
           standard == TokenStandard.coreCollection;
 
-      // Current member mints (to pre-select) and the signer's own artworks
-      // (candidates to add), in parallel. Candidates come from an
-      // update-authority query scoped to the parent's standard — the set the
-      // signer can actually re-collection — mirroring the reference web client
-      // SelectArtworks (an ownership query would list collected art the signer
-      // can't sign for, and only its first page). Members come from the full
-      // mint list keyed by the collection mint (not a single indexed page), so
-      // a member on any page can be removed; a non-404 members failure throws
-      // here and surfaces the load error rather than silently disabling
-      // removal.
       final (memberMints, candidates) = await (
-        _profile.getCollectionMintAccounts(event.collectionMint),
+        memberMintsFuture,
         _portfolio.getArtworksByUpdateAuth(
           tokenStandards: [_candidateStandard(standard)],
         ),

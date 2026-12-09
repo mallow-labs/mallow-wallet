@@ -12,6 +12,8 @@ import '../services/browser_transaction_tracker.dart';
 import '../services/dapp_permission_service.dart';
 import '../widgets/browser_settings_rows.dart';
 import '../widgets/clear_browsing_data_sheet.dart';
+import '../../signing_links/services/signing_link_service.dart';
+import '../../signing_links/widgets/connected_apps_screen.dart';
 import '../../walletconnect/services/walletconnect_service.dart';
 import '../../walletconnect/widgets/walletconnect_settings_screen.dart';
 import 'browser_connected_sites_screen.dart';
@@ -152,6 +154,18 @@ class _BrowserSettingsScreenState extends State<BrowserSettingsScreen> {
                 badge: _count(sessions.length),
                 onTap: () =>
                     _open(WalletConnectSettingsScreen(service: walletConnect)),
+              ),
+            ),
+          ],
+          if (SigningLinkService.instance case final signingLinks?) ...[
+            gap,
+            ValueListenableBuilder<List<SigningLinkSessionView>>(
+              valueListenable: signingLinks.sessions,
+              builder: (context, sessions, _) => BrowserSettingsRow(
+                iconAsset: 'assets/icons/app_window.svg',
+                label: 'Connected apps',
+                badge: _count(sessions.length),
+                onTap: () => _open(ConnectedAppsScreen(service: signingLinks)),
               ),
             ),
           ],

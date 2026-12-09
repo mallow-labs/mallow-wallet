@@ -109,31 +109,36 @@ void main() {
     config.dispose();
   });
 
-  StakingDataResponse stakingData({int season = 3}) =>
-      StakingDataResponse.fromJson({
-        'nativeApy': 0.07,
-        'liquidApy': 0.05,
-        'solPerMallowSol': 1.0,
-        'totalSolStaked': '1000000000000',
-        'totalStakers': 1234,
-        'totalSeasonPoints': 100.0,
-        'userData': {
-          'spPerDay': 24.0,
-          'liquidStake': 0,
-          'nativeStake': {
-            'active': 0,
-            'inactive': 0,
-            'activating': 0,
-            'deactivating': 0,
-          },
-        },
-        'currentSeason': {
-          'season': season,
-          'label': 'Season $season',
-          'rewardPool': 1000.0,
-        },
-        'leaderboard': <Map<String, dynamic>>[],
-      });
+  StakingDataResponse stakingData({
+    int season = 3,
+    double rewardPool = 1000.0,
+    bool withSeason = true,
+  }) => StakingDataResponse.fromJson({
+    'nativeApy': 0.07,
+    'liquidApy': 0.05,
+    'solPerMallowSol': 1.0,
+    'totalSolStaked': '1000000000000',
+    'totalStakers': 1234,
+    'totalSeasonPoints': 100.0,
+    'userData': {
+      'spPerDay': 24.0,
+      'liquidStake': 0,
+      'nativeStake': {
+        'active': 0,
+        'inactive': 0,
+        'activating': 0,
+        'deactivating': 0,
+      },
+    },
+    'currentSeason': withSeason
+        ? {
+            'season': season,
+            'label': 'Season $season',
+            'rewardPool': rewardPool,
+          }
+        : null,
+    'leaderboard': <Map<String, dynamic>>[],
+  });
 
   /// Mounts the sheet the way `showStakeSheet` does — a fresh [StakingSheet],
   /// so each call is a new open of the sheet.
@@ -207,5 +212,47 @@ void main() {
 
     expect(find.byType(StakingSeasonBanner), findsOneWidget);
     expect(find.text('Season 4'), findsOneWidget);
+  });
+
+  group('with no reward season', () {
+    // A season whose reward pool is 0 offers nothing to announce. The banner
+    // would read "0 SMORES reward pool", so it is not shown at all — even for
+    // a season number the user has never dismissed.
+    testWidgets('a season with an empty reward pool shows no banner', (
+      tester,
+    ) async {
+      await registerPrefs();
+      await openSheet(
+        tester,
+        StakingState(data: stakingData(season: 7, rewardPool: 0)),
+      );
+
+      expect(find.byType(StakingSeasonBanner), findsNothing);
+      expect(find.text('Season 7'), findsNothing);
+      expect(find.textContaining('reward pool'), findsNothing);
+    });
+
+    testWidgets('a null season shows no banner', (tester) async {
+      await registerPrefs();
+      await openSheet(
+        tester,
+        StakingState(data: stakingData(withSeason: false)),
+      );
+
+      expect(find.byType(StakingSeasonBanner), findsNothing);
+      expect(find.textContaining('reward pool'), findsNothing);
+    });
+
+    testWidgets('the sheet keeps its three tabs', (tester) async {
+      await registerPrefs();
+      await openSheet(
+        tester,
+        StakingState(data: stakingData(withSeason: false)),
+      );
+
+      expect(find.text('Stake'), findsWidgets);
+      expect(find.text('Unstake'), findsOneWidget);
+      expect(find.text('Leaderboard'), findsOneWidget);
+    });
   });
 }

@@ -17,14 +17,23 @@ import 'hardware_wallet_chooser_screen.dart';
 ///
 /// Options:
 /// - Create new account (new seed or social sign-in)
-/// - Connect hardware wallet (the Ledger / Keystone chooser)
-/// - Import from Seed Vault (only on a device that has one)
 /// - Add from recovery phrase (only when existing phrases exist)
 /// - Import recovery phrase
 /// - Import private key
+/// - Connect hardware wallet (the Ledger / Keystone chooser)
+/// - Import from Seed Vault (only on a device that has one)
 /// - Watch address
+/// - Import mallow profile (a watch wallet per address the profile links)
+///
+/// With [isOnboarding] it is the welcome screen's "More options": the same
+/// list for a device that holds no wallet yet. The two rows that make a new
+/// wallet or need an existing phrase are left out, and every row opens a route
+/// the no-wallet guard lets through.
 class AddAccountScreen extends StatefulWidget {
-  const AddAccountScreen({super.key});
+  const AddAccountScreen({this.isOnboarding = false, super.key});
+
+  /// True when opened from the welcome screen, before the first wallet exists.
+  final bool isOnboarding;
 
   @override
   State<AddAccountScreen> createState() => _AddAccountScreenState();
@@ -36,7 +45,8 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
   @override
   void initState() {
     super.initState();
-    _loadPhraseAccounts();
+    // A device with no wallet has no phrase to add from.
+    if (!widget.isOnboarding) _loadPhraseAccounts();
   }
 
   Future<void> _loadPhraseAccounts() async {
@@ -61,28 +71,38 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const SizedBox(height: 8),
-              const MallowHeader(title: 'Add account'),
+              MallowHeader(
+                title: widget.isOnboarding ? 'Import wallet' : 'Add account',
+              ),
               const SizedBox(height: 32),
               // Menu rows
-              MenuRow(
-                icon: 'assets/icons/plus_padded.svg',
-                label: 'Create new account',
-                onTap: () => _showCreateAccountMenu(context),
-              ),
-              if (_phraseAccounts.isNotEmpty) ...[
-                const SizedBox(height: 8),
+              if (!widget.isOnboarding) ...[
                 MenuRow(
-                  icon: 'assets/icons/notes.svg',
-                  label: 'Import wallets from recovery phrase',
-                  onTap: _onAddFromPhraseTap,
+                  icon: 'assets/icons/plus_padded.svg',
+                  label: 'Create new account',
+                  onTap: () => _showCreateAccountMenu(context),
                 ),
+                if (_phraseAccounts.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  MenuRow(
+                    icon: 'assets/icons/notes.svg',
+                    label: 'Import wallets from recovery phrase',
+                    onTap: _onAddFromPhraseTap,
+                  ),
+                ],
+                const SizedBox(height: 8),
               ],
-              const SizedBox(height: 8),
               MenuRow(
                 icon: 'assets/icons/notes.svg',
                 label: 'Import recovery phrase',
                 onTap: () {
-                  context.push(AppRoutes.importAccountSeed);
+                  // The first phrase goes through the onboarding import, which
+                  // stores it and continues into the app-lock setup.
+                  context.push(
+                    widget.isOnboarding
+                        ? AppRoutes.importWallet
+                        : AppRoutes.importAccountSeed,
+                  );
                 },
               ),
               const SizedBox(height: 8),
@@ -90,7 +110,11 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                 icon: 'assets/icons/key.svg',
                 label: 'Import private key',
                 onTap: () {
-                  context.push(AppRoutes.importPrivateKeyPath('new'));
+                  context.push(
+                    widget.isOnboarding
+                        ? AppRoutes.importPrivateKeyGlobal
+                        : AppRoutes.importPrivateKeyPath('new'),
+                  );
                 },
               ),
               const SizedBox(height: 8),
@@ -118,7 +142,19 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                 icon: 'assets/icons/watch.svg',
                 label: 'Watch address',
                 onTap: () {
-                  context.push(AppRoutes.watchAddressPath('new'));
+                  context.push(
+                    widget.isOnboarding
+                        ? AppRoutes.watchAddressGlobal
+                        : AppRoutes.watchAddressPath('new'),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              MenuRow(
+                icon: 'assets/icons/mallow_icon.svg',
+                label: 'Import mallow profile',
+                onTap: () {
+                  context.push(AppRoutes.importProfileGlobal);
                 },
               ),
             ],

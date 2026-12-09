@@ -114,9 +114,13 @@ class _MorphingChartState extends State<_MorphingChart>
   // new list on every shimmer frame.
   final Map<ChartTimeframe, List<FlSpot>> _placeholderCache = {};
 
+  // Cap placeholder Bezier points so ChartTimeframe.all doesn't tessellate
+  // 1,000 curved segments at 60–120 fps purely to sweep a shimmer gradient.
+  static const _maxPlaceholderSpots = 64;
+
   List<FlSpot> _placeholderSpotsFor(ChartTimeframe tf) {
     return _placeholderCache.putIfAbsent(tf, () {
-      final count = _expectedCount(tf);
+      final count = math.min(_expectedCount(tf), _maxPlaceholderSpots);
       final last = (count - 1).toDouble();
       return List.generate(count, (i) {
         final t = i / last;
@@ -166,22 +170,24 @@ class _MorphingChartState extends State<_MorphingChart>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _shimmer,
-      builder: (context, _) {
-        return LineChart(
-          widget.isLoading ? _placeholderData(context) : _realData(context),
-          // Shimmer drives its own per-frame animation while loading, so the
-          // LineChart doesn't need to tween between consecutive placeholder
-          // frames. When isLoading flips false, the longer easeOutCubic
-          // duration glides spots, axis bounds, and gradient into place
-          // together for the morph.
-          duration: widget.isLoading
-              ? Duration.zero
-              : const Duration(milliseconds: 900),
-          curve: Curves.easeOutCubic,
-        );
-      },
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _shimmer,
+        builder: (context, _) {
+          return LineChart(
+            widget.isLoading ? _placeholderData(context) : _realData(context),
+            // Shimmer drives its own per-frame animation while loading, so the
+            // LineChart doesn't need to tween between consecutive placeholder
+            // frames. When isLoading flips false, the longer easeOutCubic
+            // duration glides spots, axis bounds, and gradient into place
+            // together for the morph.
+            duration: widget.isLoading
+                ? Duration.zero
+                : const Duration(milliseconds: 900),
+            curve: Curves.easeOutCubic,
+          );
+        },
+      ),
     );
   }
 

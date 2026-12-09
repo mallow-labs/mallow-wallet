@@ -26,15 +26,15 @@ better.
 
 | File              | Artwork         | Artist                                                       |
 | ----------------- | --------------- | ------------------------------------------------------------ |
-| `carousel_1.webp` | Sugar Rush      | [@trevelviz](https://mallow.art/u/trevelviz)                 |
-| `carousel_2.webp` | Lover 50        | [@wetiko](https://mallow.art/u/wetiko)                       |
-| `carousel_3.webp` | Perenimals #406 | [@perenimals](https://mallow.art/u/perenimals)               |
-| `carousel_4.webp` | #101            | [@solfriendssociety](https://mallow.art/u/solfriendssociety) |
-| `carousel_5.webp` | World           | [@degenpoet](https://mallow.art/u/degenpoet)                 |
-| `carousel_6.webp` | Taipan          | [@grey](https://mallow.art/u/grey)                           |
-| `carousel_7.webp` | Cadence in Gold | [@chronicpainting](https://mallow.art/u/chronicpainting)     |
-| `carousel_8.webp` | ZEKE            | [@scum](https://mallow.art/u/scum)                           |
-| `carousel_9.webp` | Brand new SLAY  | [@amet](https://mallow.art/u/amet)                           |
+| `carousel_1.webp` | Sugar Rush      | [@trevelviz](https://mallow.art/@trevelviz)                  |
+| `carousel_2.webp` | Lover 50        | [@wetiko](https://mallow.art/@wetiko)                        |
+| `carousel_3.webp` | Perenimals #406 | [@perenimals](https://mallow.art/@perenimals)                |
+| `carousel_4.webp` | #101            | [@solfriendssociety](https://mallow.art/@solfriendssociety)  |
+| `carousel_5.webp` | World           | [@degenpoet](https://mallow.art/@degenpoet)                  |
+| `carousel_6.webp` | Taipan          | [@grey](https://mallow.art/@grey)                            |
+| `carousel_7.webp` | Cadence in Gold | [@chronicpainting](https://mallow.art/@chronicpainting)      |
+| `carousel_8.webp` | ZEKE            | [@scum](https://mallow.art/@scum)                            |
+| `carousel_9.webp` | Brand new SLAY  | [@amet](https://mallow.art/@amet)                            |
 
 The same credit is rendered in the app by `_ArtworkCredits` in
 `lib/features/settings/screens/about_screen.dart`, next to the icon credit

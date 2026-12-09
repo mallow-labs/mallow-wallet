@@ -110,6 +110,48 @@ void main() {
     });
   });
 
+  group('EthGasMarket.feeDataFromSuggestedGasFees', () {
+    test('reads the market tier and the base fee', () {
+      final fee = EthGasMarket.feeDataFromSuggestedGasFees(const {
+        'medium': {
+          'suggestedMaxPriorityFeePerGas': '2',
+          'suggestedMaxFeePerGas': '24',
+        },
+        'estimatedBaseFee': '11',
+      });
+
+      expect(fee?.baseFeePerGas, EthGasMarket.gweiToWei(11));
+      expect(fee?.maxPriorityFeePerGas, EthGasMarket.gweiToWei(2));
+      expect(fee?.maxFeePerGas, EthGasMarket.gweiToWei(24));
+    });
+
+    for (final (name, json) in <(String, Map<String, dynamic>)>[
+      ('an empty body', {}),
+      ('an error body', {'error': 'rate limited'}),
+      ('no market tier', {'estimatedBaseFee': '11'}),
+      (
+        'no base fee',
+        {
+          'medium': {
+            'suggestedMaxPriorityFeePerGas': '2',
+            'suggestedMaxFeePerGas': '24',
+          },
+        },
+      ),
+      (
+        'an unreadable fee',
+        {
+          'medium': {'suggestedMaxFeePerGas': 'n/a'},
+          'estimatedBaseFee': '11',
+        },
+      ),
+    ]) {
+      test('answers null, not a fee of zero, for $name', () {
+        expect(EthGasMarket.feeDataFromSuggestedGasFees(json), isNull);
+      });
+    }
+  });
+
   group('EthGasMode.fromString', () {
     test('maps the persisted tier strings', () {
       expect(EthGasMode.fromString('low'), EthGasMode.low);

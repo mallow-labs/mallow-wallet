@@ -1,5 +1,5 @@
 /// A thin pass-through wrapper around the flat, already-decoded on-chain
-/// account record the backend returns from `GET /v2/accounts/...` (the same
+/// account record the backend returns from `GET /v3/accounts/...` (the same
 /// `{ accountType, ...fields, pubkey, program }` shape the `/v2/ws/accounts`
 /// stream pushes).
 ///

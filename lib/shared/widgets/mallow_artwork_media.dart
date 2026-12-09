@@ -207,6 +207,7 @@ class _InlineArtworkVideo extends StatefulWidget {
 }
 
 class _InlineArtworkVideoState extends State<_InlineArtworkVideo> {
+  final Key _visibilityKey = UniqueKey();
   VideoPlayerController? _controller;
   bool _ready = false;
   bool _wantsPlay = false;
@@ -350,7 +351,7 @@ class _InlineArtworkVideoState extends State<_InlineArtworkVideo> {
     }
 
     return VisibilityDetector(
-      key: Key('artwork-video-${widget.previewId}'),
+      key: _visibilityKey,
       onVisibilityChanged: _onVisibilityChanged,
       child: SizedBox(
         width: widget.width,

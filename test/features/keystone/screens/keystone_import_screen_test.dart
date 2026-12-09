@@ -11,6 +11,7 @@ import 'package:mallow_wallet/core/crypto/wallet_manager.dart';
 import 'package:mallow_wallet/core/router/app_router.dart';
 import 'package:mallow_wallet/core/router/auth_state_notifier.dart';
 import 'package:mallow_wallet/core/services/wallet_repository.dart';
+import 'package:mallow_wallet/core/session/session_manager.dart';
 import 'package:mallow_wallet/di.dart';
 import 'package:mallow_wallet/features/home/widgets/drawer_signal.dart';
 import 'package:mallow_wallet/features/keystone/screens/keystone_account_picker_screen.dart';
@@ -36,6 +37,8 @@ class _MockPortfolio extends Mock implements PortfolioRepository {}
 class _MockAuthNotifier extends Mock implements AuthStateNotifier {}
 
 class _MockWalletManager extends Mock implements WalletManager {}
+
+class _MockSession extends Mock implements SessionManager {}
 
 class _MockGoRouter extends Mock implements GoRouter {}
 
@@ -85,6 +88,8 @@ void main() {
       final authNotifier = _MockAuthNotifier();
       final walletManager = _MockWalletManager();
       final router = _MockGoRouter();
+      final session = _MockSession();
+      when(session.adoptImportedProfile).thenAnswer((_) async => false);
       when(walletManager.notifyWalletDataChanged).thenAnswer((_) async {});
       when(() => authNotifier.hasCompletedOnboarding).thenReturn(onboarded);
       sl.registerSingleton<WalletRepository>(_MockRepo());
@@ -92,6 +97,7 @@ void main() {
       sl.registerSingleton<PortfolioRepository>(_MockPortfolio());
       sl.registerSingleton<AuthStateNotifier>(authNotifier);
       sl.registerSingleton<WalletManager>(walletManager);
+      sl.registerSingleton<SessionManager>(session);
       final originalDrawerSignal = DrawerSignal.showAccountsOnNextOpen;
       addTearDown(() async {
         DrawerSignal.showAccountsOnNextOpen = originalDrawerSignal;
@@ -100,6 +106,7 @@ void main() {
         await sl.unregister<PortfolioRepository>();
         await sl.unregister<AuthStateNotifier>();
         await sl.unregister<WalletManager>();
+        await sl.unregister<SessionManager>();
       });
       // Keep the outgoing page mounted after go, as during a pop transition.
       await show(
@@ -138,12 +145,17 @@ void main() {
       expect(platform.isLive, isFalse);
       if (onboarded) {
         verify(walletManager.notifyWalletDataChanged).called(1);
+        // An import after onboarding never moves the session to a profile.
+        verifyNever(session.adoptImportedProfile);
         expect(find.text('Wallet imported'), findsOneWidget);
         expect(DrawerSignal.showAccountsOnNextOpen, isTrue);
         AppSnackBar.dismiss();
         await tester.pumpAndSettle();
       } else {
         verify(authNotifier.onWalletCreated).called(1);
+        // A first import whose wallets a mallow profile links opens on that
+        // profile.
+        verify(session.adoptImportedProfile).called(1);
       }
       await tester.pumpWidget(const SizedBox());
       await tester.pump();

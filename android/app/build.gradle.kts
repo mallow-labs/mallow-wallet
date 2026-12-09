@@ -219,5 +219,11 @@ dependencies {
     // (SocialVaultSlotChannel). End-to-end encrypted cloud backup of a small
     // per-app blob, restored on the user's next device.
     implementation("com.google.android.gms:play-services-auth-blockstore:16.4.0")
+    // Play Integrity standard requests: app attestation (AttestationChannel).
+    // Ships in BOTH flavours: the dApp Store build attests too, against its own
+    // Google Cloud project, and a device without Play services answers
+    // `unsupported` at runtime. Adds no permission and needs no keep rule of
+    // its own (the play.core keep rule in proguard-rules.pro covers it).
+    implementation("com.google.android.play:integrity:1.6.0")
     testImplementation("junit:junit:4.13.2")
 }

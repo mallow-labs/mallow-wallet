@@ -276,9 +276,12 @@ abstract class MallowApiClient {
 
   /// Update the signed-in user's settings.
   ///
-  /// Requires a signed login. [body] carries `disabledChains` — the full set
-  /// of chain wire-ids (e.g. `['tezos']`) the user has switched off. Returns
-  /// the updated user and details.
+  /// Requires a signed login. [body] carries optional `disabledChains` — the
+  /// full set of chain wire-ids (e.g. `['tezos']`) the user has switched off —
+  /// and optional `apiDistribution` (`true` includes the profile in the paid
+  /// API, `false` removes it). Omit either field to leave its stored value
+  /// unchanged — the backend rejects an explicit null and requires at least
+  /// one field. Returns the updated user and details.
   @POST('/v1/user/updateSettings')
   Future<ApiResponse<UserWithDetailsResult>> updateSettings(@Body() Map<String, dynamic> body);
 
@@ -448,8 +451,15 @@ abstract class MallowApiClient {
   ///
   /// Returns up to 100 most recent notifications (descending by created date).
   /// Requires isSignedLogin.
+  ///
+  /// [includeTransfers] (always sent by this app) asks for the
+  /// [NotificationType.assetReceived] rows too. The backend leaves them out of
+  /// the list, the unread count and the acknowledge for a client that does not
+  /// send it, because a build that cannot draw them would still count them.
   @GET('/v1/notifications')
-  Future<NotificationsListResponse> getNotifications();
+  Future<NotificationsListResponse> getNotifications({
+    @Query('includeTransfers') bool includeTransfers = true,
+  });
 
   /// Get the unread notification count for the current user.
   ///
@@ -458,19 +468,28 @@ abstract class MallowApiClient {
   /// expired". Without it the backend answers that login with a zero count,
   /// for builds that predate it.
   ///
+  /// [includeTransfers] (always sent by this app) counts the
+  /// [NotificationType.assetReceived] rows too; see [getNotifications].
+  ///
   /// [extras] go on the Dio request's `extra` map, for the app's interceptors
   /// to read (the badge refresh uses it to opt out of re-signing on a 401).
   @GET('/v1/notifications/unread-count')
   Future<NotificationUnreadCountResponse> getNotificationUnreadCount({
     @Query('requireProof') bool requireProof = true,
+    @Query('includeTransfers') bool includeTransfers = true,
     @Extras() Map<String, dynamic> extras = const {},
   });
 
   /// Mark all unread notifications as read.
   ///
-  /// Requires isSignedLogin.
+  /// Requires isSignedLogin. [body] (always sent by this app) is
+  /// `{"includeTransfers": true}`, which marks the
+  /// [NotificationType.assetReceived] rows read as well; see
+  /// [getNotifications].
   @POST('/v1/notifications/acknowledge')
-  Future<void> acknowledgeNotifications();
+  Future<void> acknowledgeNotifications({
+    @Body() Map<String, dynamic> body = const {'includeTransfers': true},
+  });
 
   // --- Create (NFT minting) ---
 
@@ -480,7 +499,7 @@ abstract class MallowApiClient {
   Future<void> finalizeMint(@Query('type') String type, @Body() FinalizeMintRequest request);
 
   /// Finalize an edit after the transaction has landed on-chain. The v2 tx
-  /// builder (`POST /v2/tx/nft/edit`) writes the upload record; finalization
+  /// builder (`POST /v3/tx/nft/edit`) writes the upload record; finalization
   /// stays on v1, matching the webapp (`/v1/edit/finalize?type=editNft`).
   @POST('/v1/edit/finalize')
   Future<void> finalizeEditNft(@Query('type') String type, @Body() FinalizeMintRequest request);

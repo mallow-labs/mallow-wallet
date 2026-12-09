@@ -126,10 +126,9 @@ Widget _buildGroupGrid(
   );
 }
 
-/// Build the slivers for an artwork-list tab (Created, Listed, or Owned). Renders
-/// shimmer while loading, an empty state when the list is empty, the
-/// masonry/detail/grid view based on the current view mode, and a loading
-/// footer for pagination.
+/// Build the slivers for an artwork-list tab (Created, Listed, or Owned): an
+/// empty state when the list is empty, otherwise the masonry/detail/grid view
+/// based on the current view mode, with loading tiles for the pages in flight.
 List<Widget> _buildArtworkSlivers(
   BuildContext context,
   UserProfileLoaded state, {
@@ -139,10 +138,7 @@ List<Widget> _buildArtworkSlivers(
   required String? emptySubtitle,
   required String heroSource,
 }) {
-  if (artworks == null) {
-    return const [_ContentSkeleton()];
-  }
-  if (artworks.isEmpty) {
+  if (artworks != null && artworks.isEmpty && !isLoadingMore) {
     return [
       SliverFillRemaining(
         hasScrollBody: false,
@@ -167,38 +163,37 @@ List<Widget> _buildArtworkSlivers(
       // spot, so no per-call-site refetch is wired here.
       showAndHandleArtworkContextMenu(context, artwork: artwork);
 
+  // Null until the tab's first page lands.
+  final loaded = artworks ?? const <PortfolioArtwork>[];
+  final isLoading = artworks == null || isLoadingMore;
+
   final content = switch (state.artworkViewMode) {
     ArtworkViewMode.masonry => AllArtMasonry(
-      artworks: artworks,
+      // One per tab: a tab change is not a page landing.
+      key: ValueKey(heroSource),
+      artworks: loaded,
+      isLoading: isLoading,
       heroSource: heroSource,
       onTap: openArtwork,
       onLongPress: longPressArtwork,
     ),
     ArtworkViewMode.detail => AllArtDetail(
-      artworks: artworks,
+      artworks: loaded,
+      isLoading: isLoading,
       heroSource: heroSource,
       onTap: openArtwork,
       onLongPress: longPressArtwork,
     ),
     ArtworkViewMode.grid => AllArtGrid(
-      artworks: artworks,
+      artworks: loaded,
+      isLoading: isLoading,
       heroSource: heroSource,
       onTap: openArtwork,
       onLongPress: longPressArtwork,
     ),
   };
 
-  return [
-    content,
-    SliverToBoxAdapter(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: MallowTheme.spacingMd),
-        child: isLoadingMore
-            ? const Center(child: MallowLoadingIndicator())
-            : const SizedBox.shrink(),
-      ),
-    ),
-  ];
+  return [content];
 }
 
 /// Build a single sliver for the given filter tab. Used by the fade-swap

@@ -8,6 +8,7 @@ import 'package:ledger_solana/ledger_solana.dart';
 import '../../../core/analytics/analytics_events.dart';
 import '../../../core/analytics/analytics_service.dart';
 import '../../../core/crypto/derivation.dart';
+import '../../../core/data/cache_freshness.dart';
 import '../../../core/models/account.dart';
 import '../../../core/observability/app_logger.dart';
 import '../../../core/result/app_failure.dart';
@@ -350,7 +351,26 @@ class ImportWalletsBloc extends Bloc<ImportWalletsEvent, ImportWalletsState> {
     try {
       final indices = [for (var i = 0; i < count; i++) i];
       final (addrs, already, names) = await _derive(indices, true);
-      final rebuilt = _buildAccounts(addrs, already, true, names);
+      final existingByKey = {
+        for (final a in current.accounts)
+          for (final w in a.wallets) w.key: w,
+      };
+      // Carry over already-enriched counts on existing standard rows so
+      // toggling legacy paths ON only fetches the newly added legacy/root rows.
+      final rebuilt = [
+        for (final a in _buildAccounts(addrs, already, true, names))
+          a.withWallets([
+            for (final w in a.wallets)
+              if (existingByKey[w.key] case final prev?
+                  when prev.balanceUsd != null || prev.artworkCount != null)
+                w.copyWith(
+                  artworkCount: prev.artworkCount,
+                  balanceUsd: prev.balanceUsd,
+                )
+              else
+                w,
+          ]),
+      ];
       final validKeys = {
         for (final a in rebuilt)
           for (final w in a.wallets) w.key,
@@ -678,16 +698,24 @@ class ImportWalletsBloc extends Bloc<ImportWalletsEvent, ImportWalletsState> {
 
   Future<PickerWallet> _enrichWallet(PickerWallet w) async {
     if (!w.enrichable || w.alreadyImported || w.addressPending) return w;
+    if (w.balanceUsd != null && w.artworkCount != null) return w;
     // Balance and artwork count are independent network calls — run them
-    // concurrently. Each falls back to 0 when unavailable (offline /
-    // unauthenticated / endpoint requires auth).
-    final usdFuture = _tokenRepo
-        .getTokenBalances(w.address)
-        .then(_tokenRepo.calculateTotalValue)
-        .catchError((_) => 0.0);
-    final artworksFuture = _portfolioRepo
-        .artworkCountForOwner(w.address)
-        .catchError((_) => 0);
+    // concurrently. Reuse a fresh cached balance if already loaded, and write
+    // fresh fetches back to the cache so importing lands with a warm cache.
+    final usdFuture = () async {
+      if (w.balanceUsd != null) return w.balanceUsd!;
+      final ts = await _tokenRepo.getCacheTimestamp(w.address);
+      if (!CacheFreshness.isStale(ts, TokenRepository.staleTtl)) {
+        final cached = await _tokenRepo.getCachedBalances(w.address);
+        return _tokenRepo.calculateTotalValue(cached);
+      }
+      final tokens = await _tokenRepo.getTokenBalances(w.address);
+      unawaited(_tokenRepo.cacheBalances(w.address, tokens).catchError((_) {}));
+      return _tokenRepo.calculateTotalValue(tokens);
+    }().catchError((_) => 0.0);
+    final artworksFuture = w.artworkCount != null
+        ? Future.value(w.artworkCount!)
+        : _portfolioRepo.artworkCountForOwner(w.address).catchError((_) => 0);
     final usd = await usdFuture;
     final artworks = await artworksFuture;
     return w.copyWith(artworkCount: artworks, balanceUsd: usd);

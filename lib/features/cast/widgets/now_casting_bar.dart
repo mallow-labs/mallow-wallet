@@ -275,24 +275,26 @@ class _CastingBarState extends State<_CastingBar>
                   right: 0,
                   top: 0,
                   height: 2,
-                  child: AnimatedBuilder(
-                    animation: _progress,
-                    builder: (context, _) {
-                      return Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          ColoredBox(color: colors.textTertiary),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: FractionallySizedBox(
-                              widthFactor: _progress.value.clamp(0.0, 1.0),
-                              heightFactor: 1,
-                              child: ColoredBox(color: colors.textPrimary),
+                  child: RepaintBoundary(
+                    child: AnimatedBuilder(
+                      animation: _progress,
+                      builder: (context, _) {
+                        return Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            ColoredBox(color: colors.textTertiary),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: FractionallySizedBox(
+                                widthFactor: _progress.value.clamp(0.0, 1.0),
+                                heightFactor: 1,
+                                child: ColoredBox(color: colors.textPrimary),
+                              ),
                             ),
-                          ),
-                        ],
-                      );
-                    },
+                          ],
+                        );
+                      },
+                    ),
                   ),
                 ),
                 Positioned(

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -75,6 +77,7 @@ void main() {
     when(() => auth.initializeSession()).thenAnswer((_) async => _loginResult);
     when(() => push.pendingDeepLink).thenReturn(ValueNotifier<String?>(null));
     when(() => push.initialize()).thenAnswer((_) async {});
+    when(() => push.syncIfStale()).thenAnswer((_) async {});
     when(() => lock.state).thenReturn(const AppLockState.unlocked());
     when(() => lock.stream).thenAnswer((_) => const Stream.empty());
 
@@ -138,6 +141,41 @@ void main() {
     }
     await tester.pump();
     expect(ran, [PostSessionTrigger.resumed]);
+  });
+
+  // WHY: an app kept in memory never cold-starts, and the cold start is the
+  // only other place the push registration is refreshed. The service decides
+  // whether a sync is due; this widget only has to tell it about the resume.
+  testWidgets('a resume asks the push service whether a sync is due', (
+    tester,
+  ) async {
+    await pumpInitializer(tester);
+    await tester.pump();
+    await tester.pump();
+    verifyNever(() => push.syncIfStale());
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    verifyNever(() => push.syncIfStale());
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    verify(() => push.syncIfStale()).called(1);
+  });
+
+  testWidgets('a resume before the session is up asks for nothing', (
+    tester,
+  ) async {
+    // The cold start is still running, and it syncs.
+    final login = Completer<LoginResult>();
+    when(() => auth.initializeSession()).thenAnswer((_) => login.future);
+    await pumpInitializer(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    verifyNever(() => push.syncIfStale());
+
+    login.complete(_loginResult);
+    await tester.pump();
+    await tester.pump();
   });
 
   testWidgets(

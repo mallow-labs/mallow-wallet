@@ -62,6 +62,35 @@ void main() {
       );
     });
 
+    test('/@name profile link → /u/:username', () {
+      for (final link in [
+        'https://mallow.art/@satoshi',
+        'https://mallow.art/@satoshi/',
+        'https://mallow.art/%40satoshi',
+        'https://mallow.art/@satoshi?tab=listed',
+      ]) {
+        expect(
+          DeepLinkService.mapToLocation(Uri.parse(link)),
+          '/u/satoshi',
+          reason: link,
+        );
+      }
+    });
+
+    test('a path that only starts like a /@name link is ignored', () {
+      for (final link in [
+        'https://mallow.art/@',
+        'https://mallow.art/@satoshi/extra',
+        'https://mallow.art/satoshi',
+      ]) {
+        expect(
+          DeepLinkService.mapToLocation(Uri.parse(link)),
+          isNull,
+          reason: link,
+        );
+      }
+    });
+
     test('address link → /a/:address', () {
       expect(
         DeepLinkService.mapToLocation(

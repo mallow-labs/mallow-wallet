@@ -626,7 +626,9 @@ class OpenSeaPurchaseService {
         await _clear(entry);
         rethrow;
       }
+      _tracker.claimResolution(review.buyer, nonce);
       onSigned?.call();
+      TransactionReceipt? minedReceipt;
       try {
         final returned = await _rpc.sendRawTransaction(signed);
         if (returned.toLowerCase() != hash) {
@@ -634,11 +636,26 @@ class OpenSeaPurchaseService {
             'RPC returned a different transaction hash.',
           );
         }
-        await _rpc.waitForConfirmation(hash);
+        minedReceipt = await _rpc.waitForReceipt(hash);
       } catch (_) {
         // A send error is ambiguous. Receipt recovery alone unlocks another buy.
       }
-      final resolution = await _resolve(entry);
+      final OpenSeaResolution resolution;
+      try {
+        resolution = await _resolve(entry, knownReceipt: minedReceipt);
+      } catch (_) {
+        // Nothing was resolved, so nothing was shown. The claim taken above
+        // would otherwise stay held, and the tracker would keep its own
+        // confirmed or reverted notice back for a purchase this flow never
+        // reported.
+        _tracker.releaseResolutionClaim(review.buyer, nonce);
+        rethrow;
+      }
+      if (resolution == OpenSeaResolution.confirmed) {
+        await _tracker.resolutionReported(review.buyer, nonce);
+      } else {
+        _tracker.releaseResolutionClaim(review.buyer, nonce);
+      }
       // Signs and broadcasts outside the shared EVM funnel, so it reports
       // itself to the analytics transaction ledger. A revert is not recorded.
       void record(String signature, TxConfirmation confirmation) =>
@@ -683,7 +700,10 @@ class OpenSeaPurchaseService {
     }
   }
 
-  Future<OpenSeaResolution> _resolve(PendingOpenSeaPurchase entry) async {
+  Future<OpenSeaResolution> _resolve(
+    PendingOpenSeaPurchase entry, {
+    TransactionReceipt? knownReceipt,
+  }) async {
     if (_rpc.chainId != 1) {
       throw const AppFailure.validation(
         'This purchase requires Ethereum mainnet.',
@@ -702,14 +722,18 @@ class OpenSeaPurchaseService {
         hashes.addAll(tx.candidates.map((c) => c.hash));
       }
     }
-    TransactionReceipt? receipt;
+    TransactionReceipt? receipt = knownReceipt?.status != null
+        ? knownReceipt
+        : null;
     String minedHash = entry.hash;
-    for (final hash in hashes) {
-      final candidate = await _rpc.getTransactionReceipt(hash);
-      if (candidate?.status != null) {
-        receipt = candidate;
-        minedHash = hash;
-        break;
+    if (receipt == null) {
+      for (final hash in hashes) {
+        final candidate = await _rpc.getTransactionReceipt(hash);
+        if (candidate?.status != null) {
+          receipt = candidate;
+          minedHash = hash;
+          break;
+        }
       }
     }
     if (receipt == null) {

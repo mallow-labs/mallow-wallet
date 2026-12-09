@@ -71,7 +71,7 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>mallow wallet needs access to your photo library to create a mallow album and save artworks you download into it.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>mallow wallet saves artworks from your collections to your photo library.</string>
+	<string>mallow wallet saves artworks from your collections and the images you share to your photo library.</string>
 	<!-- Suppresses the system "Select More Photos / Keep Current Selection" alert
 	     that iOS raises on its own, once per launch, the first time a limited-access
 	     app touches the library. It is meaningless here: this app only ever adds

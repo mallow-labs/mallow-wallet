@@ -61,27 +61,86 @@ enum MarketSource {
   @JsonValue('opensea')
   opensea,
 
-  /// Both a real wire value and the forward-compat fallback for any
-  /// present-but-unrecognized source (paired with
-  /// `@JsonKey(unknownEnumValue: MarketSource.unknown)`, same pattern as
-  /// [ListingState.unknown]) — without it a newly-added marketplace would
-  /// throw `ArgumentError` and abort the whole artwork parse.
+  /// A listing on Collector Crypt's own marketplace program. The card stays in
+  /// the seller's wallet while listed, and the price is always USDC. It is
+  /// bought and cancelled through its own quote and transaction builders,
+  /// never through the Mallow listing builders.
+  @JsonValue('collector-crypt')
+  collectorCrypt,
+
+  /// A USDC listing on Tensor's marketplace program, the one Phygitals sells
+  /// through. The asset is held in Tensor's escrow while listed, and the
+  /// listing's seller is reported as its owner. It is bought and cancelled
+  /// through Tensor's own quote and transaction builders, never through the
+  /// Mallow listing builders.
+  @JsonValue('tensor')
+  tensor,
+
+  /// Activity on a raffle that did not go through Mallow (a draw, or a ticket
+  /// bought on another site) for a raffle that is a Mallow listing. It reads
+  /// as a Mallow listing.
+  @JsonValue('rafffle')
+  rafffle,
+
+  /// A real wire value: the server's own "source not known". It reads as a
+  /// Mallow listing, like an absent source.
   @JsonValue('unknown')
   unknown,
+
+  /// Never sent by the server: the fallback for a source this build does not
+  /// know (see [marketSourceFromWire]). Without a fallback a newly added
+  /// marketplace would throw `ArgumentError` and abort the whole artwork
+  /// parse. It is its own value, not [unknown],
+  /// because the two mean opposite things: [unknown] is a Mallow listing,
+  /// and a marketplace this build has never heard of is certainly not one, so
+  /// the Mallow buy and listing-management actions must not be offered on it.
+  unrecognized,
 }
+
+/// Parses a `lastSource` wire value. Absent, null and blank are no source
+/// (null); a value this build knows is that value; anything else present is
+/// [MarketSource.unrecognized], never an error and never [MarketSource.unknown].
+MarketSource? marketSourceFromWire(Object? value) {
+  if (value is! String) {
+    return value == null ? null : MarketSource.unrecognized;
+  }
+  final wire = value.trim();
+  if (wire.isEmpty) return null;
+  return _marketSourceByWire[wire] ?? MarketSource.unrecognized;
+}
+
+const _marketSourceByWire = <String, MarketSource>{
+  'mallow': MarketSource.mallow,
+  'magic-eden': MarketSource.magicEden,
+  'exchange-art': MarketSource.exchangeArt,
+  'formfunction': MarketSource.formfunction,
+  'objkt': MarketSource.objkt,
+  'opensea': MarketSource.opensea,
+  'collector-crypt': MarketSource.collectorCrypt,
+  'tensor': MarketSource.tensor,
+  'rafffle': MarketSource.rafffle,
+  'unknown': MarketSource.unknown,
+};
 
 extension MarketSourceX on MarketSource? {
   /// True for external marketplaces. Mallow listing-management builders cannot
   /// manage these orders; supported purchases use a dedicated marketplace API.
   ///
-  /// Null and [MarketSource.unknown] both mean "mallow", matching the webapp's
+  /// [MarketSource.unrecognized] (a source this build does not know) is
+  /// foreign too: whatever venue it is, it is not Mallow's.
+  ///
+  /// Null, [MarketSource.unknown] and [MarketSource.rafffle] all mean
+  /// "mallow". For the first two that matches the webapp's
   /// null-defaulting (`UpdateListingModal`:
   /// `nftRender.lastSource ?? MarketSource.mallow`). The field is sparsely
   /// populated, so defaulting the other way would suppress every legitimate
   /// CTA. The webapp refuses foreign sources at
   /// `useCancelListing` ("Unsupported market source").
   bool get isForeignMarketplace =>
-      this != null && this != MarketSource.mallow && this != MarketSource.unknown;
+      this != null &&
+      this != MarketSource.mallow &&
+      this != MarketSource.unknown &&
+      this != MarketSource.rafffle;
 }
 
 /// Listing type for an NFT on the marketplace.
@@ -472,7 +531,7 @@ sealed class NftPreview with _$NftPreview {
 
     /// Marketplace this artwork's listing / last sale came from. See
     /// [MarketSourceX.isForeignMarketplace].
-    @JsonKey(unknownEnumValue: MarketSource.unknown) MarketSource? lastSource,
+    @JsonKey(fromJson: marketSourceFromWire) MarketSource? lastSource,
     double? aspectRatio,
     int? likes,
     LastSale? lastSale,
@@ -552,7 +611,7 @@ sealed class NftDetail with _$NftDetail {
 
     /// Marketplace this artwork's listing / last sale came from. See
     /// [MarketSourceX.isForeignMarketplace].
-    @JsonKey(unknownEnumValue: MarketSource.unknown) MarketSource? lastSource,
+    @JsonKey(fromJson: marketSourceFromWire) MarketSource? lastSource,
     double? aspectRatio,
     int? likes,
     LastSale? lastSale,

@@ -58,6 +58,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   String? _profileImageUrl;
   String _networksBadge = 'All';
   bool _pushEnabled = true;
+
+  /// The Transfers switch under the push toggle: whether this device wants a
+  /// push when one of its wallets receives a token or an artwork.
+  bool _transfersEnabled = true;
   StreamSubscription<String>? _walletChangeSub;
 
   /// Set when the push toggle sent the user to the OS settings app, so the
@@ -132,6 +136,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       _accountBadge = activeAccount?.typeBadge;
       _walletAddress = activeWallet?.address;
       _pushEnabled = pushEnabled;
+      _transfersEnabled = sl<PreferencesService>().pushTransfersEnabled;
       _avatarSeed = activeAccount?.avatarSeed ?? '';
       _profileName = isProfile
           ? (profile?.username ?? profile?.displayName ?? authUser?.username)
@@ -185,6 +190,21 @@ class _SettingsScreenState extends State<SettingsScreen>
       _pushEnabled = outcome == PushEnableOutcome.granted;
       _awaitingOsPushGrant = outcome == PushEnableOutcome.sentToSettings;
     });
+  }
+
+  /// Stores the Transfers switch and tells the backend.
+  ///
+  /// The switch is part of what a sync states, so this one is posted although
+  /// the wallets did not change. A sync that fails leaves the stored choice in
+  /// place, and the next sync carries it.
+  Future<void> _toggleTransfers(bool value) async {
+    setState(() => _transfersEnabled = value);
+    await sl<PreferencesService>().setPushTransfersEnabled(value);
+    try {
+      await sl<PushNotificationService>().syncAddresses();
+    } catch (e) {
+      debugPrint('[Settings] Transfers switch sync failed: $e');
+    }
   }
 
   /// Re-reads the OS permission and reconciles the toggle with it.
@@ -264,6 +284,15 @@ class _SettingsScreenState extends State<SettingsScreen>
                       enabled: _pushEnabled,
                       onChanged: _togglePush,
                     ),
+                    // Only while push is on: with it off the device is not
+                    // registered, and the switch would change nothing.
+                    if (_pushEnabled) ...[
+                      const SizedBox(height: 8),
+                      _TransfersRow(
+                        enabled: _transfersEnabled,
+                        onChanged: _toggleTransfers,
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     SettingsMenuItem(
                       iconAsset: 'assets/icons/sliders.svg',
@@ -446,6 +475,52 @@ class _PushNotificationRow extends StatelessWidget {
               const Expanded(
                 child: Text('Push Notifications', style: MallowTheme.uiBody),
               ),
+              MallowToggle(value: enabled, onChanged: onChanged),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The Transfers switch, a sub-setting of [_PushNotificationRow]: its text
+/// starts where that row's label does, under the icon column.
+class _TransfersRow extends StatelessWidget {
+  const _TransfersRow({required this.enabled, required this.onChanged});
+
+  final bool enabled;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return TapTargetExpander(
+      child: GestureDetector(
+        key: const Key('settings-transfers-row'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => onChanged(!enabled),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: [
+              const SizedBox(width: 36),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Transfers', style: MallowTheme.uiBody),
+                    const SizedBox(height: 2),
+                    Text(
+                      'When a wallet on this device receives tokens or artwork',
+                      style: MallowTheme.uiCaption.copyWith(
+                        color: context.mallowColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
               MallowToggle(value: enabled, onChanged: onChanged),
             ],
           ),

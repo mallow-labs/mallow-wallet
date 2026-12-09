@@ -614,10 +614,12 @@ class PortfolioRepository {
   ///
   /// `groupId` format: `artist:{address}`, `collection:{slug}`, `curation:{id}`.
   /// The backend globally paginates the union, so `nextPage` is its cursor.
+  /// [pageSize] defaults to the most the route serves: 20 is barely one screen
+  /// of mosaic, which a scroll outruns.
   Future<PortfolioArtworksResult> getGroupArtworks(
     String groupId, {
     int page = 0,
-    int pageSize = 20,
+    int pageSize = 40,
   }) async {
     final owners = _sessionAddresses();
     if (owners.isEmpty) {

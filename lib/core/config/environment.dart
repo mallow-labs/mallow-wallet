@@ -125,10 +125,11 @@ class Config {
     'URL issued with it (set MALLOW_API_KEY alongside).',
   );
 
-  /// Base URL for `/v2` routes including the `/v2` path segment (currently the
-  /// realtime invalidations WebSocket; future v2 REST endpoints should resolve
-  /// through here too). Callers append the route suffix directly, e.g.
-  /// `'$apiV2BaseUrl/ws/invalidations'`.
+  /// Base URL for `/v2` routes including the `/v2` path segment. The hand-built
+  /// requests (the realtime sockets, the EVM and Tezos balance reads, …)
+  /// append the route suffix directly, e.g. `'$apiV2BaseUrl/ws/invalidations'`.
+  /// [MallowApiV2Client] is registered at [apiVersionedRootUrl] instead, since
+  /// it calls `/v3` routes too.
   ///
   /// Resolution order: `--dart-define=API_V2_BASE_URL`, then derived from
   /// [apiBaseUrl] — local dev backends (http://) get their port swapped to
@@ -157,6 +158,32 @@ class Config {
     final derived = '$host/v2';
     debugPrint('[Config] API_V2_BASE_URL derived from apiBaseUrl: $derived');
     return derived;
+  }
+
+  /// The root the versioned routes hang off: [apiV2BaseUrl] without its
+  /// trailing `/v2`. [MallowApiV2Client] is registered here and declares each
+  /// path with its own prefix, because it calls two: `/v3` for the public
+  /// operations that have moved there (the transaction builders, the on-chain
+  /// reads, the quotes, the offers inbox and the slot time), and `/v2` for the
+  /// app's own routes, which have no `/v3` copy (portfolio, activity, session,
+  /// social vault, moderation, remote config and the like).
+  ///
+  /// `/v3` is served by the same process as `/v2`, so it has no variable of its
+  /// own: it is always the sibling of the `/v2` segment. An `API_V2_BASE_URL`
+  /// that does not end in `/v2` has no such sibling, and resolves to empty, the
+  /// same fail-loud shape as an unset [apiBaseUrl].
+  static String get apiVersionedRootUrl {
+    final v2 = apiV2BaseUrl;
+    if (v2.isEmpty) return '';
+    final trimmed = v2.endsWith('/') ? v2.substring(0, v2.length - 1) : v2;
+    if (!trimmed.endsWith('/v2')) {
+      debugPrint(
+        '[Config] API_V2_BASE_URL must end in /v2 — the /v2 and /v3 routes '
+        'cannot be resolved',
+      );
+      return '';
+    }
+    return trimmed.substring(0, trimmed.length - '/v2'.length);
   }
 
   /// Extra hosts a build declares first-party, from
@@ -834,6 +861,25 @@ class Config {
   static String get passkeyRpId => _env(
     'PASSKEY_RP_ID',
     const String.fromEnvironment('PASSKEY_RP_ID'),
+  ).trim();
+
+  // ---------------------------------------------------------------------------
+  // App attestation
+  // ---------------------------------------------------------------------------
+
+  /// The Google Cloud project **number** (digits, not the project id) that
+  /// Android's Play Integrity requests are made for, from
+  /// `--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER`. The project must have
+  /// the Play Integrity API enabled and be linked to the app in the Play
+  /// Console, and the backend that verifies the tokens must decrypt them for
+  /// the same project.
+  ///
+  /// Unset, Android never attests: a backend action that asks for a proof gets
+  /// none, and the backend alone decides what that means. iOS App Attest needs
+  /// no variable.
+  static String get playIntegrityCloudProjectNumber => _env(
+    'PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER',
+    const String.fromEnvironment('PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER'),
   ).trim();
 
   // ---------------------------------------------------------------------------

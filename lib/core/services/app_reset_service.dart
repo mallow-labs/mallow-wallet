@@ -2,6 +2,7 @@ import 'package:get_it/get_it.dart';
 import 'package:sentry_flutter/sentry_flutter.dart' show SentryLevel;
 
 import '../../features/browser/services/browser_data_clearer.dart';
+import '../../features/signing_links/services/signing_link_service.dart';
 import '../../features/walletconnect/services/walletconnect_service.dart';
 import '../analytics/analytics_service.dart';
 import '../crypto/wallet_manager.dart';
@@ -16,7 +17,8 @@ import 'sentry_service.dart';
 enum ResetReason { resetApp, startFresh }
 
 /// The one teardown behind Settings → Reset app and the reinstall screen's
-/// Start fresh: browser, WalletConnect sessions, auth session, secrets,
+/// Start fresh: browser, WalletConnect sessions, other apps' signing-link
+/// connections, auth session, secrets,
 /// database file, preferences, analytics identity — in that order,
 /// best-effort, with every failure collected.
 ///
@@ -81,6 +83,21 @@ class AppResetService {
       }
     } catch (e) {
       failures.add(EraseFailure('walletconnect', e.runtimeType.toString()));
+    }
+
+    // Other apps' connections hold an encryption key each, in a secure-store
+    // namespace of their own that the wallet wipe below does not enumerate.
+    try {
+      final signingLinks = SigningLinkService.instance;
+      if (signingLinks != null) {
+        failures.addAll(
+          (await signingLinks.reset()).map(
+            (step) => EraseFailure('signing_links.$step', 'erase'),
+          ),
+        );
+      }
+    } catch (e) {
+      failures.add(EraseFailure('signing_links', e.runtimeType.toString()));
     }
 
     // The live auth interceptor replays the login token from memory even after

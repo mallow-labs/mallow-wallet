@@ -16,7 +16,7 @@ Resolution order for a request, most specific first:
     1. fault rules        (POST /__test__/fault)
     2. active scenario    test/e2e/fixtures/<scenario>/routes.json, file order
     3. default scenario   test/e2e/fixtures/default/routes.json
-    4. built-in handlers  JSON-RPC verbs, POST /v2/tx/*
+    4. built-in handlers  JSON-RPC verbs, POST /v3/tx/*
     5. DEFAULTS           empty list/object keyed by HTTP method
 
 So a scenario file only states its diffs from `default`. Every request logs one
@@ -55,6 +55,10 @@ PORT = int(os.environ.get("MOCK_PORT", "8091"))
 FIXTURES_DIR = os.path.join(_HERE, "fixtures")
 DEFAULT_SCENARIO = "default"
 
+# Longest a `hold` fault parks a request before answering it anyway. Above any
+# wait a case would make for a loading state, below the job's own timeout.
+HOLD_MAX_S = 120
+
 # Fallback bodies by method when nothing else matches. Lists for
 # collection-ish GETs, objects otherwise.
 DEFAULTS = {
@@ -70,7 +74,7 @@ SYSTEM_PROGRAM_ID = "11111111111111111111111111111111"
 
 # Tunables merged by POST /__test__/state. Reset restores exactly this dict.
 INITIAL_STATE = {
-    # Fee payer baked into generated /v2/tx/* fixtures. Set it to the
+    # Fee payer baked into generated /v3/tx/* fixtures. Set it to the
     # deterministic test wallet's address before any signing flow.
     "fee_payer": PLACEHOLDER_FEE_PAYER,
     "tx_version": "legacy",
@@ -100,15 +104,27 @@ class MockState:
     def __init__(self):
         self.lock = threading.RLock()
         self.scenarios = {}
+        self.release = threading.Event()
         self.reset()
 
     def reset(self):
         self.scenario = DEFAULT_SCENARIO
+        self.release_holds()
         self.faults = []
         self.requests = []
         self.sent = {}
         self.values = dict(INITIAL_STATE)
         self.scenarios = load_scenarios()
+
+    def release_holds(self):
+        """Let every request parked by a `hold` fault go on to its answer.
+
+        Each hold waits on the event that was current when it arrived, so
+        swapping in a fresh one releases exactly the requests already parked
+        and leaves later holds parked.
+        """
+        self.release.set()
+        self.release = threading.Event()
 
     def next_slot(self):
         self.values["slot"] += 1
@@ -447,7 +463,7 @@ RPC_BUILTINS = {
 
 def builtin_rest(method, path):
     """Non-RPC built-ins. Returns (body, tag) or (None, None)."""
-    if method == "POST" and re.search(r"^/v2/tx/", path):
+    if method == "POST" and re.search(r"^/v3/tx/", path):
         values = STATE.values
         tx = build_unsigned_tx(
             values["fee_payer"],
@@ -520,13 +536,17 @@ def rpc_envelope(entry, path):
 
 
 def resolve(method, path, raw):
-    """(status, body, tag, delay_ms, refuse, rpc) for one request.
+    """(status, body, tag, delay_ms, refuse, rpc, hold) for one request.
 
     A fault that names neither `status` nor `body` is a DELAY/REFUSE-ONLY
     fault: the request still gets its normal answer, just late (or not at
     all). That is what a "slow network" case wants, and making it the default
     is deliberate - a `delay_ms` fault that also silently returned 500 turned
     every loading-state case into an error-state case.
+
+    `hold` is None, or the event a `hold` fault parks the request on until the
+    test clears its faults (or resets). A delay has to outlast a step whose
+    length the test does not control; a hold ends when the test says so.
     """
     body, rpc = parse_rpc(raw)
     # The recorded `rpc` is always a string or null - a batch is joined with
@@ -543,11 +563,14 @@ def resolve(method, path, raw):
 
     delay_ms = 0
     refuse = False
+    hold = None
     prefix = ""
     fault = match_fault(method, path, rpc)
     if fault is not None:
         delay_ms = fault.get("delay_ms", 0)
         refuse = bool(fault.get("refuse"))
+        if fault.get("hold"):
+            hold = STATE.release
         status = fault.get("status")
         payload = fault.get("body")
         if status is not None or payload is not None or refuse:
@@ -555,9 +578,9 @@ def resolve(method, path, raw):
                 status = 200 if payload is not None else 500
             if payload is None:
                 payload = {"error": "injected fault", "status": status}
-            return status, payload, "fault", delay_ms, refuse, rpc
-        # Delay-only: fall through to the normal answer, served late.
-        prefix = "fault:delay+"
+            return status, payload, "fault", delay_ms, refuse, rpc, hold
+        # Delay/hold-only: fall through to the normal answer, served late.
+        prefix = "fault:hold+" if hold is not None else "fault:delay+"
 
     if rpc is not None:
         STATE.next_slot()
@@ -569,20 +592,21 @@ def resolve(method, path, raw):
                 envelopes.append(envelope)
                 tags.append(tag)
             tag = "%sbatch[%s]" % (prefix, ",".join(tags))
-            return 200, envelopes, tag, delay_ms, refuse, rpc
+            return 200, envelopes, tag, delay_ms, refuse, rpc, hold
         envelope, tag = rpc_envelope(body, path)
-        return 200, envelope, prefix + tag, delay_ms, refuse, rpc
+        return 200, envelope, prefix + tag, delay_ms, refuse, rpc, hold
 
     route, tag = lookup(method, path, None)
     if route is not None:
         status = route.get("status", 200)
-        return status, route.get("body"), prefix + tag, delay_ms, refuse, rpc
+        return status, route.get("body"), prefix + tag, delay_ms, refuse, rpc, hold
 
     rest_body, rest_tag = builtin_rest(method, path)
     if rest_tag is not None:
-        return 200, rest_body, prefix + rest_tag, delay_ms, refuse, rpc
+        return 200, rest_body, prefix + rest_tag, delay_ms, refuse, rpc, hold
 
-    return 200, DEFAULTS.get(method, {}), prefix + "DEFAULT", delay_ms, refuse, rpc
+    default_body = DEFAULTS.get(method, {})
+    return 200, default_body, prefix + "DEFAULT", delay_ms, refuse, rpc, hold
 
 
 # --- control surface (mock-only; see the module docstring) ----------------
@@ -623,6 +647,7 @@ def control(method, path, raw):
 
     if path == "/__test__/faults/clear" and method == "POST":
         STATE.faults = []
+        STATE.release_holds()
         return 200, {"ok": True}
 
     if path == "/__test__/requests" and method == "GET":
@@ -665,10 +690,14 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         with STATE.lock:
-            status, payload, tag, delay_ms, refuse, rpc = resolve(
+            status, payload, tag, delay_ms, refuse, rpc, hold = resolve(
                 self.command, path, raw
             )
 
+        if hold is not None:
+            # Capped, so a case that fails before it clears its faults cannot
+            # strand a server thread for the rest of the run.
+            hold.wait(HOLD_MAX_S)
         if delay_ms:
             time.sleep(delay_ms / 1000.0)
         if refuse:

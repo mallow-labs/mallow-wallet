@@ -51,7 +51,7 @@ Future<bool> runBurnArtworkFlow(
   // `_balanceCheckedActions`), but the sheet still requires a TokenBalanceBloc
   // so the dependency is explicit at compile time. A fresh factory instance
   // is fine here — its state is never read for burn.
-  final tokenBalanceBloc = sl<TokenBalanceBloc>();
+  final tokenBalanceBloc = sl<TokenBalanceBloc>()..solanaOnly = true;
   // Captures whether the bloc ever reached MarketSuccess before the pipeline
   // view dispatches `reset()` (which would otherwise erase the success state
   // before we get to inspect it).

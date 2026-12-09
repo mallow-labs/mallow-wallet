@@ -13,7 +13,6 @@ import '../../portfolio/services/portfolio_bloc.dart';
 import '../../portfolio/widgets/all_art_detail.dart';
 import '../../portfolio/widgets/all_art_grid.dart';
 import '../../portfolio/widgets/all_art_masonry.dart';
-import '../../portfolio/widgets/all_art_skeleton.dart';
 import '../../portfolio/widgets/sort_bottom_sheet.dart';
 import '../../profile/widgets/profile_filters_sheet.dart';
 import '../models/search_models.dart';
@@ -56,10 +55,34 @@ class SearchDrilldownScreen extends StatelessWidget {
   }
 }
 
-class _DrilldownView extends StatelessWidget {
+class _DrilldownView extends StatefulWidget {
   const _DrilldownView({required this.target});
 
   final ArtworkDrilldownTarget target;
+
+  @override
+  State<_DrilldownView> createState() => _DrilldownViewState();
+}
+
+class _DrilldownViewState extends State<_DrilldownView> {
+  /// What the first page is shown as until it lands. The bloc has no drilldown
+  /// state of its own before that, so the layout the artworks will have is read
+  /// here too.
+  late SearchArtworkResults _firstPage = SearchArtworkResults(
+    target: widget.target,
+    artworks: const [],
+    currentPage: 0,
+    isRefetching: true,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    loadArtworkViewMode().then((mode) {
+      if (!mounted) return;
+      setState(() => _firstPage = _firstPage.copyWith(artworkViewMode: mode));
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -88,10 +111,10 @@ class _DrilldownView extends StatelessWidget {
                   ),
                   // The bloc is created for this one drilldown and the fetch is
                   // dispatched with it, so every other state is the first page
-                  // still loading.
-                  _ => const CustomScrollView(
-                    slivers: [AllArtSkeletonMasonry()],
-                  ),
+                  // still loading. It takes the same widgets as the loaded list,
+                  // so that the loading tiles can turn into the artworks. The
+                  // bar waits: the bloc ignores its events until then.
+                  _ => _ArtworkDrilldown(state: _firstPage, barEnabled: false),
                 },
               ),
             ),
@@ -141,7 +164,7 @@ class _DrilldownView extends StatelessWidget {
             ),
             Expanded(
               child: Text(
-                target.label,
+                widget.target.label,
                 textAlign: TextAlign.center,
                 // A tag is free text, so it can outrun the bar.
                 maxLines: 1,
@@ -167,15 +190,19 @@ class _DrilldownView extends StatelessWidget {
 /// long-press menu: nothing on this screen is flown into the detail route, and
 /// the context menu is for art the viewer owns.
 class _ArtworkDrilldown extends StatelessWidget {
-  const _ArtworkDrilldown({required this.state});
+  const _ArtworkDrilldown({required this.state, this.barEnabled = true});
 
   final SearchArtworkResults state;
+  final bool barEnabled;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
-        _DrilldownBar(state: state),
+        IgnorePointer(
+          ignoring: !barEnabled,
+          child: _DrilldownBar(state: state),
+        ),
         const SizedBox(height: MallowTheme.spacing12),
         Expanded(
           child: NotificationListener<ScrollNotification>(
@@ -194,7 +221,7 @@ class _ArtworkDrilldown extends StatelessWidget {
             },
             child: CustomScrollView(
               slivers: [
-                ..._contentSlivers(context),
+                _contentSliver(context),
                 const SliverToBoxAdapter(child: NavBarBottomReserve(base: 120)),
               ],
             ),
@@ -204,56 +231,48 @@ class _ArtworkDrilldown extends StatelessWidget {
     );
   }
 
-  Widget get _loadingSkeleton => switch (state.artworkViewMode) {
-    ArtworkViewMode.masonry => const AllArtSkeletonMasonry(),
-    ArtworkViewMode.detail => const AllArtSkeletonDetail(),
-    ArtworkViewMode.grid => const AllArtSkeletonGrid(),
-  };
+  Widget _contentSliver(BuildContext context) {
+    // Also covers a list that lost everything loaded so far (the viewer blocked
+    // its creator, or reported it, from a route on top of this one) while the
+    // next page is on its way: loading tiles stand in for "No results" until it
+    // answers.
+    final isLoading = state.isRefetching || state.isLoadingMore;
 
-  List<Widget> _contentSlivers(BuildContext context) {
-    if (state.isRefetching) return [_loadingSkeleton];
-    // Everything loaded so far was dropped (the viewer blocked its creator, or
-    // reported it, from a route on top of this one) and the next page is on
-    // its way: the skeleton stands in for "No results" until it answers.
-    if (state.artworks.isEmpty && state.isLoadingMore) {
-      return [_loadingSkeleton];
-    }
-    if (state.artworks.isEmpty) {
-      return [
-        SliverFillRemaining(
-          hasScrollBody: false,
-          child: Center(
-            child: Text(
-              'No results found',
-              style: TextStyle(
-                fontSize: 14,
-                color: context.mallowColors.textSecondary,
-              ),
+    if (state.artworks.isEmpty && !isLoading) {
+      return SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(
+          child: Text(
+            'No results found',
+            style: TextStyle(
+              fontSize: 14,
+              color: context.mallowColors.textSecondary,
             ),
           ),
         ),
-      ];
+      );
     }
 
     void onTap(PortfolioArtwork artwork) =>
         _openArtwork(context, artwork.mintAccount);
 
-    final content = switch (state.artworkViewMode) {
+    return switch (state.artworkViewMode) {
       ArtworkViewMode.masonry => AllArtMasonry(
         artworks: state.artworks,
+        isLoading: isLoading,
         onTap: onTap,
       ),
       ArtworkViewMode.detail => AllArtDetail(
         artworks: state.artworks,
+        isLoading: isLoading,
         onTap: onTap,
       ),
       ArtworkViewMode.grid => AllArtGrid(
         artworks: state.artworks,
+        isLoading: isLoading,
         onTap: onTap,
       ),
     };
-
-    return [content, if (state.isLoadingMore) _loadingSkeleton];
   }
 
   /// Push the detail on top of this screen — back returns to the drilldown,

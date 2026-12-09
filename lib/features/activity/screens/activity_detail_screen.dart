@@ -243,6 +243,9 @@ class _ActivityDetailScreenState extends State<ActivityDetailScreen> {
       case api.ActivityType.unstake:
       case api.ActivityType.stakeWithdraw:
         _addStakeRows(rows);
+      case api.ActivityType.burn:
+      case api.ActivityType.edit:
+        _addAssetRows(rows);
       case api.ActivityType.gumballUpdate:
       case api.ActivityType.altCreate:
       case api.ActivityType.unknown:
@@ -482,6 +485,27 @@ class _ActivityDetailScreenState extends State<ActivityDetailScreen> {
         ),
       );
     }
+  }
+
+  /// A burn or an edit: the asset alone, since nobody else is involved.
+  void _addAssetRows(List<Widget> rows) {
+    final data = activity.transferData;
+    if (data == null) return;
+    final name = data.nftName;
+    final sym = name != null && name.isNotEmpty
+        ? formatArtworkName(name: name, editionNumber: data.nftEditionNumber)
+        : tokenDisplaySymbol(data.token);
+    if (activity.type == api.ActivityType.edit) {
+      rows.add(MallowKvRow(label: 'Artwork', value: sym));
+      return;
+    }
+    final amount = data.isNft
+        ? '1'
+        : PriceFormatter.formatCompactAmount(
+            data.token.amount,
+            data.token.decimals,
+          );
+    rows.add(MallowKvRow(label: 'Burned', value: '-$amount $sym'));
   }
 
   /// Native staking. The label states which end of the lifecycle this is,

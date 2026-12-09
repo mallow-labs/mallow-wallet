@@ -7,7 +7,7 @@ import 'edit_nft_v2.dart';
 part 'mint_nft_v2.freezed.dart';
 part 'mint_nft_v2.g.dart';
 
-/// Wire format for `POST /v2/tx/nft/mint` — mirrors the backend's
+/// Wire format for `POST /v3/tx/nft/mint` — mirrors the backend's
 /// `MintNftTxRequest` and the body the webapp builds in
 /// `buildMintShadowBody`.
 ///

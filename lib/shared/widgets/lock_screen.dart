@@ -26,14 +26,14 @@ class LockScreen extends StatefulWidget {
 class _LockScreenState extends State<LockScreen> {
   String _pin = '';
   static const _pinLength = 6;
+  bool _verifying = false;
   Timer? _cooldownTimer;
 
   // Haptic-firing guards. The BlocConsumer listener re-runs on every locked
   // state emission, so these track the last observed attempt to ensure the
   // error buzz fires once per genuinely new rejected attempt and the unlock
   // buzz fires once per unlock transition.
-  int _lastFailedAttempts = 0;
-  bool _lastWrongPinAttempt = false;
+  int _lastPinAttempt = 0;
   bool _didFireUnlockHaptic = false;
 
   @override
@@ -51,11 +51,22 @@ class _LockScreenState extends State<LockScreen> {
     super.dispose();
   }
 
-  void _startCooldownTimer() {
+  void _startCooldownTimer(DateTime cooldownUntil) {
     _cooldownTimer?.cancel();
-    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      // Trigger rebuild to update countdown display
-      if (mounted) setState(() {});
+    if (!DateTime.now().isBefore(cooldownUntil)) {
+      _cooldownTimer = null;
+      return;
+    }
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (!DateTime.now().isBefore(cooldownUntil)) {
+        timer.cancel();
+        _cooldownTimer = null;
+      }
+      setState(() {});
     });
   }
 
@@ -73,6 +84,9 @@ class _LockScreenState extends State<LockScreen> {
     return BlocConsumer<AppLockBloc, AppLockState>(
       listener: (context, state) {
         if (state is AppLockStateUnlocked) {
+          _verifying = false;
+          _cooldownTimer?.cancel();
+          _cooldownTimer = null;
           // Subtle success haptic paired with the lock screen dismissing.
           // Covers both PIN and biometric unlock (both emit Unlocked).
           // Guarded so it fires once per unlock transition.
@@ -83,24 +97,27 @@ class _LockScreenState extends State<LockScreen> {
         }
         // Reset PIN when there's a wrong attempt
         if (state is AppLockStateLocked && state.wrongPinAttempt) {
-          setState(() => _pin = '');
+          setState(() {
+            _pin = '';
+            _verifying = false;
+          });
           // Error haptic paired with the wrong-PIN visual (red dots + retry
-          // message). Fire only on a genuinely new rejected attempt — the
-          // failed count increased, or wrongPinAttempt just flipped true (a
-          // cooldown-rejected try) — so re-emitted locked states (e.g. a
+          // message). Fire only on a genuinely new rejected attempt — every
+          // refusal bumps `pinAttempt` — so re-emitted locked states (e.g. a
           // cancelled biometric prompt) don't re-buzz.
-          final isNewAttempt =
-              state.failedAttempts != _lastFailedAttempts ||
-              !_lastWrongPinAttempt;
-          if (isNewAttempt) HapticFeedback.heavyImpact();
+          if (state.pinAttempt != _lastPinAttempt) {
+            HapticFeedback.heavyImpact();
+          }
         }
         // Start cooldown timer when locked out
         if (state is AppLockStateLocked && state.cooldownUntil != null) {
-          _startCooldownTimer();
+          _startCooldownTimer(state.cooldownUntil!);
         }
         if (state is AppLockStateLocked) {
-          _lastFailedAttempts = state.failedAttempts;
-          _lastWrongPinAttempt = state.wrongPinAttempt;
+          if (_verifying && !state.wrongPinAttempt) {
+            setState(() => _verifying = false);
+          }
+          _lastPinAttempt = state.pinAttempt;
           // Re-arm the unlock haptic so a later unlock (after a relock while
           // this widget is still mounted) buzzes again.
           _didFireUnlockHaptic = false;
@@ -206,9 +223,13 @@ class _LockScreenState extends State<LockScreen> {
                   ],
                   const SizedBox(height: MallowTheme.spacingXl),
                   IgnorePointer(
-                    ignoring: isInCooldown,
+                    ignoring: isInCooldown || _verifying,
                     child: Opacity(
-                      opacity: isInCooldown ? 0.4 : 1.0,
+                      opacity: isInCooldown
+                          ? 0.4
+                          : _verifying
+                          ? 0.7
+                          : 1.0,
                       child: CustomNumberPad(
                         onNumberTap: _onNumberTap,
                         onBackspace: _onDelete,
@@ -300,7 +321,7 @@ class _LockScreenState extends State<LockScreen> {
   }
 
   void _onNumberTap(String number) {
-    if (_pin.length >= _pinLength) return;
+    if (_verifying || _pin.length >= _pinLength) return;
 
     setState(() => _pin += number);
 
@@ -310,11 +331,12 @@ class _LockScreenState extends State<LockScreen> {
   }
 
   void _onDelete() {
-    if (_pin.isEmpty) return;
+    if (_verifying || _pin.isEmpty) return;
     setState(() => _pin = _pin.substring(0, _pin.length - 1));
   }
 
   void _onPinComplete() {
+    setState(() => _verifying = true);
     context.read<AppLockBloc>().add(AppLockEvent.unlockWithPin(_pin));
   }
 }

@@ -242,6 +242,58 @@ void main() {
     });
   });
 
+  group('burn and edit', () {
+    // Neither has a second party. The payload names the viewer as its own
+    // counterparty, which must not read as a transfer "from" or "to" them.
+    Map<String, dynamic> asset({required bool isNft}) => {
+      'token': {
+        'mint': 'Mint1111111111111111111111111111111111111',
+        'symbol': isNft ? '' : 'BONK',
+        'amount': isNft ? 1 : 250,
+        'decimals': isNft ? 0 : 5,
+      },
+      'counterparty': {'address': 'Viewer111111111111111111111111111111111'},
+      'isNft': isNft,
+      'nftName': ?(isNft ? 'Piece' : null),
+    };
+
+    testWidgets('a burned artwork is named without a counterparty', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        _activity(type: api.ActivityType.burn, data: asset(isNft: true)),
+        chain: Chain.solana,
+      );
+
+      expect(find.text('-1 Piece'), findsOneWidget);
+      expect(find.text('From'), findsNothing);
+      expect(find.text('To'), findsNothing);
+    });
+
+    testWidgets('burned supply shows its amount', (tester) async {
+      await _pump(
+        tester,
+        _activity(type: api.ActivityType.burn, data: asset(isNft: false)),
+        chain: Chain.solana,
+      );
+
+      // Once in the preview, once in the rows.
+      expect(find.text('-250 BONK'), findsNWidgets(2));
+    });
+
+    testWidgets('an edit names the artwork and moves nothing', (tester) async {
+      await _pump(
+        tester,
+        _activity(type: api.ActivityType.edit, data: asset(isNft: true)),
+        chain: Chain.solana,
+      );
+
+      expect(find.text('Artwork'), findsOneWidget);
+      expect(find.text('-1 Piece'), findsNothing);
+    });
+  });
+
   group('account rent', () {
     // Rent is the sender funding the recipient's token account on a legacy
     // Solana NFT transfer. It dwarfs the network fee (~0.002 SOL vs ~0.000005)

@@ -223,9 +223,16 @@ class SessionManager extends ChangeNotifier {
   /// in as its active signing wallet. Safe to call when nothing is persisted
   /// (no-op session).
   Future<void> restore() async {
-    _mode = LoginMode.fromDbString(await _storage.loadLoginMode());
+    final results = await Future.wait<Object?>([
+      _storage.loadLoginMode(),
+      _walletRepo.getAccountViews(),
+      _storage.loadSelectedWalletId(),
+      _storage.loadSelectedAccountId(),
+      _storage.loadActiveProfileId(),
+    ]);
+    _mode = LoginMode.fromDbString(results[0] as String?);
 
-    final accounts = await _walletRepo.getAccountViews();
+    final accounts = results[1] as List<Account>;
     if (accounts.isEmpty) {
       _activeAccount = null;
       _activeProfile = null;
@@ -236,8 +243,8 @@ class SessionManager extends ChangeNotifier {
     // the selected Solana wallet, else the persisted account id, else the first.
     // (Resolved in-memory to avoid getActiveSelection()'s second reconcile +
     // per-account query on this cold-start path.)
-    final selectedWalletId = await _storage.loadSelectedWalletId();
-    final persistedId = await _storage.loadSelectedAccountId();
+    final selectedWalletId = results[2] as String?;
+    final persistedId = results[3] as String?;
     _activeAccount =
         (selectedWalletId == null
             ? null
@@ -248,10 +255,9 @@ class SessionManager extends ChangeNotifier {
         accounts.first;
 
     // Profile-mode reconstruction (full ProfileGroup) is handled by the
-    // switcher (Task 06) when profile discovery reloads; on cold start we
-    // restore the active account and let that refresh re-attach identity.
-    if (_mode == LoginMode.profile &&
-        (await _storage.loadActiveProfileId()) == null) {
+    // switcher when profile discovery reloads; on cold start we restore the
+    // active account and let that refresh re-attach identity.
+    if (_mode == LoginMode.profile && (results[4] as String?) == null) {
       _mode = LoginMode.account;
     }
 
@@ -542,6 +548,51 @@ class SessionManager extends ChangeNotifier {
       );
     }
     notifyListeners();
+  }
+
+  /// After a **first import** (onboarding): when the wallets now on the device
+  /// belong to a named mallow profile, make that profile the session, instead
+  /// of leaving it on the first wallet's local account.
+  ///
+  /// Every wallet on the device was just brought in by the user, so a profile
+  /// found among them is the one they imported — whether it came as a key or
+  /// recovery phrase whose address the profile links, as a watch address, or
+  /// as the profile itself. The profile holding the wallet the import selected
+  /// wins; otherwise the first profile found. Signs with that selected wallet
+  /// when the profile holds it (see [switchToProfile]).
+  ///
+  /// Not for imports after onboarding: those add to a session the user
+  /// already chose, and must not move it.
+  ///
+  /// Best-effort, and bounded by [timeout] so an offline first run is never
+  /// held up: on no profile, a failed lookup or a timeout the session stays as
+  /// the import left it. Returns whether a profile session is now active.
+  Future<bool> adoptImportedProfile({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (_mode == LoginMode.profile && _activeProfile != null) return true;
+    try {
+      final wallets = await _walletRepo.getAllWallets();
+      if (wallets.isEmpty) return false;
+      await _profileLookup
+          .bulkLookup(wallets.map((w) => w.address).toList())
+          .timeout(timeout);
+      final response = _profileLookup.lastResponse;
+      if (response == null) return false;
+      final (groups, _) = _profileLookup.buildProfileGroups(wallets, response);
+      if (groups.isEmpty) return false;
+      final selectedId = await _storage.loadSelectedWalletId();
+      final group =
+          groups.firstWhereOrNull(
+            (g) => g.wallets.any((w) => w.id == selectedId),
+          ) ??
+          groups.first;
+      await switchToProfile(group, preferredWalletId: selectedId);
+      return true;
+    } on Object catch (e) {
+      AppLogger.warn(_tag, 'adoptImportedProfile failed: ${e.runtimeType}');
+      return false;
+    }
   }
 
   /// Reconcile the active session after an account (and its wallets) were

@@ -147,7 +147,13 @@ extension _ArtworkDetailActions on _ArtworkDetailViewState {
       return;
     }
 
-    if (artwork.lastSource == MarketSource.magicEden) {
+    final quotedVenue = switch (artwork.lastSource) {
+      MarketSource.magicEden ||
+      MarketSource.collectorCrypt ||
+      MarketSource.tensor => artwork.lastSource,
+      _ => null,
+    };
+    if (quotedVenue != null) {
       if (await guardFlowDisabled(
         context,
         const FlowKey.solana(AppFlow.fixedPriceBuy),
@@ -159,13 +165,43 @@ extension _ArtworkDetailActions on _ArtworkDetailViewState {
       if (!mounted || _marketSheetActive) return;
       _marketSheetActive = true;
       try {
-        final receipt = await showMallowSheet<MagicEdenPurchaseReceipt>(
-          context: context,
-          isScrollControlled: true,
-          isDismissible: false,
-          enableDrag: false,
-          builder: (_) => MagicEdenPurchaseSheet(artwork: artwork),
-        );
+        // Every venue's sheet ends the same way: a signature and its buyer.
+        final ({String signature, String buyer})? receipt;
+        switch (quotedVenue) {
+          case MarketSource.collectorCrypt:
+            final bought = await showMallowSheet<CollectorCryptPurchaseReceipt>(
+              context: context,
+              isScrollControlled: true,
+              isDismissible: false,
+              enableDrag: false,
+              builder: (_) => CollectorCryptPurchaseSheet(artwork: artwork),
+            );
+            receipt = bought == null
+                ? null
+                : (signature: bought.signature, buyer: bought.buyer);
+          case MarketSource.tensor:
+            final bought = await showMallowSheet<TensorPurchaseReceipt>(
+              context: context,
+              isScrollControlled: true,
+              isDismissible: false,
+              enableDrag: false,
+              builder: (_) => TensorPurchaseSheet(artwork: artwork),
+            );
+            receipt = bought == null
+                ? null
+                : (signature: bought.signature, buyer: bought.buyer);
+          default:
+            final bought = await showMallowSheet<MagicEdenPurchaseReceipt>(
+              context: context,
+              isScrollControlled: true,
+              isDismissible: false,
+              enableDrag: false,
+              builder: (_) => MagicEdenPurchaseSheet(artwork: artwork),
+            );
+            receipt = bought == null
+                ? null
+                : (signature: bought.signature, buyer: bought.buyer);
+        }
         if (!mounted || receipt == null) return;
         if (receipt.buyer == sl<AuthService>().currentAddress) {
           _pendingClaims.add(artwork.mintAccount);
@@ -1217,6 +1253,69 @@ extension _ArtworkDetailActions on _ArtworkDetailViewState {
     _dispatchCancelListing(context.read<MarketBloc>());
   }
 
+  /// Cancel of the owner's own Collector Crypt listing. The same gates, in the
+  /// same order, as [_onCancelListing]: the 🔓 `fixed-price-cancel` cell, the
+  /// re-point to the owning session wallet (the delist request's `seller` is
+  /// the active signer), then the signer guard. Its success is handled as any
+  /// other cancelled listing.
+  Future<void> _onCancelCollectorCryptListing(ArtworkDetails artwork) async {
+    if (await guardFlowDisabled(
+      context,
+      const FlowKey.solana(AppFlow.fixedPriceCancel),
+    )) {
+      return;
+    }
+    if (!mounted) return;
+    final previousSigner = activeSignerSnapshot();
+    if (!await ensureSignerForAny(
+      context,
+      _ownerAuthorityCandidates(artwork),
+    )) {
+      return;
+    }
+    if (!mounted) return;
+    if (await guardSolanaSigner(context, action: 'manage this listing')) {
+      await restoreSigner(previousSigner);
+      return;
+    }
+    if (!mounted) return;
+    _pendingCancellations.add(widget.mintAccount);
+    context.read<MarketBloc>().add(
+      MarketEvent.cancelCollectorCryptListing(mintAccount: widget.mintAccount),
+    );
+  }
+
+  /// Cancel the owner's own Tensor listing, which returns the asset from
+  /// Tensor's escrow. Same gates in the same order as
+  /// [_onCancelCollectorCryptListing]: the cancel cell, the re-point to the
+  /// seller's session wallet, then the signer guard.
+  Future<void> _onCancelTensorListing(ArtworkDetails artwork) async {
+    if (await guardFlowDisabled(
+      context,
+      const FlowKey.solana(AppFlow.fixedPriceCancel),
+    )) {
+      return;
+    }
+    if (!mounted) return;
+    final previousSigner = activeSignerSnapshot();
+    if (!await ensureSignerForAny(
+      context,
+      _ownerAuthorityCandidates(artwork),
+    )) {
+      return;
+    }
+    if (!mounted) return;
+    if (await guardSolanaSigner(context, action: 'manage this listing')) {
+      await restoreSigner(previousSigner);
+      return;
+    }
+    if (!mounted) return;
+    _pendingCancellations.add(widget.mintAccount);
+    context.read<MarketBloc>().add(
+      MarketEvent.cancelTensorListing(mintAccount: widget.mintAccount),
+    );
+  }
+
   // ----- Action-sheet callback wrappers ---------------------------------
   // Each wrapper enforces the shared `guardSolanaSigner` + mounted gate and
   // then dispatches the matching bloc event. Kept here so the dispatcher
@@ -1590,7 +1689,7 @@ bool _skipsConfirmation(String actionType) =>
 
 /// The curation [mintAccount] was last opened from, or null. Read back from
 /// the same device-local store [MarketBloc] stamped on the buy request, so the
-/// Mixpanel funnel and the on-chain `curation:<SLUG>` memo report the same
+/// analytics funnel and the on-chain `curation:<SLUG>` memo report the same
 /// referral. Null-safe against widget tests that don't bootstrap DI.
 String? _curationSource(String mintAccount) =>
     sl.isRegistered<CurationAttributionStore>()

@@ -9,12 +9,16 @@ Android, built with Flutter. There is no web or desktop build.
 
 [![CI](https://github.com/mallow-labs/mallow-wallet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mallow-labs/mallow-wallet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Flutter](https://img.shields.io/badge/Flutter-3.44.8-02569B?logo=flutter&logoColor=white)](CONTRIBUTING.md)
+[![Flutter: 3.44.8](docs/images/flutter-badge.svg)](CONTRIBUTING.md)
 
-Get it on the [App Store](https://apps.apple.com/app/id6758995397),
+mallow wallet is live. Get it on the
+[App Store](https://apps.apple.com/app/id6758995397),
 [Google Play](https://play.google.com/store/apps/details?id=com.mallow.wallet.android)
-or the Solana dApp Store. [SECURITY.md](SECURITY.md) lists the official builds
-and how to tell one from a copy.
+or the Solana dApp Store: on a Solana Mobile device, open
+`solanadappstore://details?id=art.mallow.twa`. The dApp Store has no web
+listing, and GitHub does not render that link as clickable.
+[SECURITY.md](SECURITY.md) lists the official builds and how to tell one from a
+copy.
 
 <p align="center">
   <img src="docs/images/gallery.webp" width="320"
@@ -29,95 +33,49 @@ and how to tell one from a copy.
 
 Each claim names what proves it; [docs/security.md](docs/security.md) has the full model.
 
-- **Keys you create or import never leave the device.** Mnemonics and imported
-  private keys go to `MnemonicVault` ([`lib/core/security/`](lib/core/security/)),
-  not `flutter_secure_storage`: an iOS Keychain item marked
-  `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` (no iCloud, no device backup),
-  and on Android a non-exportable AES-256-GCM key generated inside
-  AndroidKeystore, with only ciphertext on disk. No escrow, no server-side
-  backup, no code path that transmits key material.
-- **Hardware wallets keep their key off the phone entirely.** A Ledger signs over
-  BLE; a Keystone signs Solana and Ethereum transactions air-gapped, by QR code
-  in both directions ([docs/keystone.md](docs/keystone.md)); and on Android a
-  wallet can be backed by the device's own Seed Vault (Solana Mobile) —
-  Android-only, and Solana-only, because Seed Vault defines exactly one signing
-  purpose. In every case mallow stores no key and no signature is produced
-  without an approval the user gives outside this app. The Seed Vault
-  option only appears when the OS actually provides one, decided by a runtime
-  probe rather than by the device model, which any ROM can claim.
-- **Social sign-in wallets have a different custody model**
-  ([`lib/core/social_vault/`](lib/core/social_vault/)). A Google or Apple
-  wallet is a recovery phrase kept in a *social vault*: the backend stores it
-  encrypted and cannot open it. Your sign-in finds the vault; a key only your
-  devices hold opens it — a secret in your iCloud Keychain or Google backup
-  (end-to-end encrypted), or a passkey. So the wallet comes back after a
-  reinstall or on a new device, and someone with only your Google or Apple
-  account cannot open it — but someone with that account *and* your device
-  backup or a passkey can, and if you lose the account itself only an exported
-  recovery phrase brings the wallet back (Settings → Security & Privacy → Show
-  secrets). On iOS 16 and 17 no passkey can be added, so the web needs one from
-  an iOS 18 or Android device. Create or import a wallet instead if you want
-  none of this.
-- **Wallets from the older sign-in are a different thing again.** Before the
-  vault, Google and Apple sign-in ran through Web3Auth, and for such a wallet
-  the Google or Apple account alone reproduces the keys. The app no longer
-  contains Web3Auth and never moves such a wallet into a vault. One that is
-  already on a phone keeps working from its stored keys, carries a small mark
-  on its Google or Apple icon, and says what it is on its own screens. If the
-  phone is lost, it is recovered on the mallow website with the older sign-in:
-  export its keys there and import them in the app.
-- **Signing is gated by app lock; per-transaction auth is opt-in and off by
-  default.** The floor is the lock screen — biometric-first with a PIN fallback,
-  on cold start and after 60 seconds backgrounded. `TransactionAuthGate` can
-  demand a second factor per transaction, but it is off unless you enable it in
-  Settings → Security & Privacy. A default install does not prompt per signature.
-- **EVM transfers are simulated, and the gate fails closed.** They run through
-  `eth_simulateV1`, and signing is blocked unless the only asset movement is the
-  one you asked for; an unreachable simulation endpoint errors the transfer
-  rather than proceeding unchecked
-  (`_assertSimulation` in [`ethereum_transfer_service.dart`](lib/features/send/services/ethereum_transfer_service.dart)).
-- **Websites ask for signatures through the in-app browser or WalletConnect.**
-  There is no Mobile Wallet Adapter endpoint and no `mallowwallet://` signing
-  intent. Another app can open a web page in the browser (the share sheet does
-  this) or hand over a WalletConnect `wc:` link, as can a QR code on another
-  device; either way the most it starts is a connection you must approve. A
-  website can then ask to sign on Solana, Ethereum and Tezos. In the browser the
-  origin comes from the platform rather than the page; over WalletConnect the
-  website names itself, so the proposal shows WalletConnect's Verify result and
-  an unmatched domain needs a press-and-hold. A connection is granted per origin
-  (or per session) and per address. Both surfaces share one request lane, the
-  same kill switches and step-up auth, and nothing is signed without your
-  approval on a native review screen. Transactions are simulated and shown as
-  decoded effects; if the simulation service is unreachable the review says so
-  and the transaction can still be signed. Each signature is checked against
-  the approved address before it is returned. WalletConnect exists only in a
-  build with `WALLETCONNECT_PROJECT_ID` set. See
-  [docs/security.md](docs/security.md#scope-first-party-flows-the-in-app-browser-and-walletconnect).
-  Seed Vault adds no surface: it is a key store the app calls into, not a
-  service the app offers, so a website reaches a Seed Vault wallet only through
-  those two, and the OS then shows its own approval as well.
+### Key custody
+
+| Wallet type | Where keys live | Who can sign | Proof |
+|---|---|---|---|
+| **Created or imported** | On device only — `MnemonicVault` (not `flutter_secure_storage`): iOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, no iCloud or backup); Android non-exportable AES-256-GCM key in AndroidKeystore, ciphertext only on disk. | This device only. No escrow, no server backup, no code path that transmits key material. | [`lib/core/security/`](lib/core/security/) |
+| **Hardware** | Off the app — Ledger (BLE), Keystone (air-gapped two-way QR, SOL & ETH), or Android's Solana Mobile Seed Vault (SOL only, runtime-probed). | Always requires approval outside this app; mallow stores no key. | [docs/keystone.md](docs/keystone.md) |
+| **Social sign-in** | Encrypted *social vault* on the backend (which cannot open it), unlocked by a device-held key in iCloud Keychain / Google E2E backup or a passkey. | Your Google/Apple account **plus** your device backup or passkey — neither alone is enough. | [`lib/core/social_vault/`](lib/core/social_vault/) |
+
+<details>
+<summary>Recovery trade-offs, passkey caveats, and older Web3Auth sign-in wallets</summary>
+
+- **Social vault trade-offs:** Because the decryption key syncs via device backup or a passkey, a social wallet survives reinstalls and new devices, and someone with only your Google or Apple account cannot open it — but someone with that account *and* your device backup or passkey can. If you lose the Google or Apple account itself, only an exported recovery phrase brings the wallet back (Settings → Security & Privacy → Show secrets). On iOS 16 and 17 no passkey can be added, so the web needs one from an iOS 18 or Android device. Create or import a wallet instead if you want none of this.
+- **Older sign-in wallets (legacy Web3Auth):** Before the social vault, Google and Apple sign-in ran through Web3Auth, where the Google or Apple account alone reproduces the keys. The app no longer contains Web3Auth and never moves such a wallet into a vault. Existing ones keep working from their stored keys, carry a small mark on their Google or Apple icon, and state what they are on their screens. If the phone is lost, recover on the mallow website with the older sign-in, export the keys there, and import them into the app.
+- **Seed Vault detection:** The Seed Vault option only appears on Android when a runtime probe confirms the OS provides one — never by checking the device model, which any ROM can claim.
+
+</details>
+
+### Signing & approval gates
+
+- **App lock is mandatory; per-transaction auth is opt-in and off by default.** The floor is the lock screen — biometric-first with a PIN fallback, on cold start and after 60 seconds backgrounded. `TransactionAuthGate` can require a second factor per transaction (Settings → Security & Privacy), but a default install does not prompt per signature.
+- **EVM transfers simulate fail-closed.** Transfers run through `eth_simulateV1`, and signing is blocked unless the only asset movement is the one you requested; an unreachable simulation endpoint errors the transfer rather than proceeding unchecked (`_assertSimulation` in [`ethereum_transfer_service.dart`](lib/features/send/services/ethereum_transfer_service.dart)).
+- **External requests arrive only via the in-app browser, WalletConnect, or signing links.** There is no Mobile Wallet Adapter endpoint. Websites connect per origin (or session) and per address across Solana, Ethereum, and Tezos; other apps can also send Solana signing links (`mallowwallet://v1/…`, [docs/signing-links.md](docs/signing-links.md)). All three surfaces share one serial approval lane, the same kill switches and step-up auth, native review screens with decoded simulation effects, and post-sign verification against the approved address.
+
+<details>
+<summary>Details: browser, WalletConnect, signing-link provenance, simulation fallback, and Seed Vault</summary>
+
+- **Starting a connection:** Another app can open a page in the in-app browser (via the share sheet), hand over a WalletConnect `wc:` link (as can a QR code on another device), or send a Solana signing link (`mallowwallet://v1/…`, the format other Solana wallets take). Each way, the most it starts is a connection prompt you must approve, and every signature after it requires approval on a native review screen.
+- **Origin & caller provenance:** In the in-app browser, the origin comes from the platform rather than the page. Over WalletConnect, the website names itself, so the proposal shows WalletConnect's Verify result and an unmatched domain requires a press-and-hold (WalletConnect exists only in builds with `WALLETCONNECT_PROJECT_ID` set). An app that asks by signing link names itself and nothing verifies the name, which the connect sheet says.
+- **Simulation unavailability on dApp requests:** Transactions are simulated and shown as decoded effects; if the simulation service is unreachable, the review says so and the transaction can still be signed.
+- **Seed Vault:** Adds no external signing surface — it is a key store the app calls into, not a service the app offers. A website reaches a Seed Vault wallet only through the in-app browser or WalletConnect, and the OS shows its own approval screen as well.
+
+See [docs/security.md](docs/security.md#scope-first-party-flows-the-in-app-browser-walletconnect-and-signing-links) for the full breakdown.
+
+</details>
 
 ### What this repository does not prove
 
-- **Builds are not reproducible.** You cannot take a distributed binary and
-  verify it was compiled from this source. What this repository offers is
-  auditable source and a definitive list of where builds are published —
-  [SECURITY.md](SECURITY.md).
-- **Solana signing is not instruction-checked.** Solana flows simulate before you
-  confirm, but the result is advisory — a failed simulation does not stop the
-  signature. For transactions the backend builds, the client decodes, refreshes
-  the blockhash, signs and broadcasts without inspecting instruction contents, so
-  a hostile backend could hand you a transaction you did not intend. What limits
-  that is scope, not inspection.
-  → `signSendConfirm` in [`lib/core/services/transaction_signing.dart`](lib/core/services/transaction_signing.dart)
-- **The debugPrint guard is structural, not a content scan.** `debugPrint` is not
-  stripped from release builds, so its output reaches the platform log (logcat,
-  OSLog). `tool/lint/check_sensitive_debug_print.sh` bans the call outright inside
-  the key- and auth-handling paths it lists, whatever the argument, and checks
-  nothing outside them.
+- **Builds are not reproducible.** You cannot take a distributed binary and verify it was compiled from this source. This repository provides auditable source; [SECURITY.md](SECURITY.md) lists the official build channels.
+- **Solana signing is not instruction-checked.** Solana flows simulate before you confirm, but simulation is advisory — a failure does not block signing. For backend-built transactions, the client decodes, refreshes the blockhash, signs, and broadcasts without inspecting instruction contents (`signSendConfirm` in [`lib/core/services/transaction_signing.dart`](lib/core/services/transaction_signing.dart)). Scope limits that risk, not client-side inspection.
+- **The `debugPrint` guard is structural, not a content scan.** `debugPrint` is not stripped in release builds and reaches platform logs (logcat, OSLog). [`tool/lint/check_sensitive_debug_print.sh`](tool/lint/check_sensitive_debug_print.sh) bans bare `debugPrint` inside listed key- and auth-handling paths regardless of argument, and checks nothing outside them.
 
-[docs/security.md](docs/security.md) enumerates the rest under "Known gaps". Found
-a vulnerability? [SECURITY.md](SECURITY.md) — please do not open a public issue.
+> [!IMPORTANT]
+> [docs/security.md](docs/security.md) lists the remaining gaps under **Known gaps**. Found a vulnerability? See [SECURITY.md](SECURITY.md) — please do not open a public issue.
 
 ## Getting it running
 
@@ -177,7 +135,7 @@ the compiled binary.
 | Variable | Controls | Required? | Where a value comes from |
 |---|---|---|---|
 | `API_BASE_URL` | The backend every API call resolves against. | **Required.** No default. | Your own backend implementing `packages/mallow_api/openapi/openapi.yaml` — or `https://api.mallow.art` if you hold a `MALLOW_API_KEY`. Set the two together. |
-| `MALLOW_API_KEY` | Authenticates this build against a mallow-operated backend, sent as `x-api-key` to the `API_BASE_URL` hosts only. | Optional. The short path to a running app instead of writing a backend. | Ask in the mallow [Discord](https://mallow.art/discord) or email <support@mallow.art>. |
+| `MALLOW_API_KEY` | Authenticates this build against a mallow-operated backend, sent as `x-api-key` to the `API_BASE_URL` hosts only. | Optional. The short path to a running app instead of writing a backend. | Create a free key at [mallow.art/settings/api-keys](https://mallow.art/settings/api-keys) for public `/v3` routes; for an elevated key covering first-party `/v2` wallet routes, ask in the mallow [Discord](https://mallow.art/discord) or email <support@mallow.art>. |
 | `RPC_PROXY_BASE_URL` | Solana JSON-RPC **and DAS**. Drives the portfolio and every NFT list. | Optional, strongly recommended. The default has no DAS. | A DAS-capable provider: [Helius](https://www.helius.dev), [Triton](https://triton.one), [QuickNode](https://www.quicknode.com). |
 | `GOOGLE_SERVER_CLIENT_ID`, `GOOGLE_IOS_CLIENT_ID`, `APPLE_SERVICES_ID` | Sign in with Google / Apple (the social vault). | Optional. Unset, that button reports it is not configured. | Your Google Cloud OAuth clients and Apple Services ID; your backend must accept their ID tokens. |
 | `PASSKEY_RP_ID` | The domain social-vault passkeys belong to. | Optional. Unset, no passkeys are offered. | A domain you serve association files from. |
@@ -210,6 +168,7 @@ You are welcome to. Three things to know before you distribute a build:
 | [docs/api.md](docs/api.md) | Endpoints and the `/v1` vs `/v2` split |
 | [docs/workflow.md](docs/workflow.md) | CLI commands and testing |
 | [docs/keystone.md](docs/keystone.md) | Keystone hardware wallets: connecting, QR signing, what is stored |
+| [docs/signing-links.md](docs/signing-links.md) | Signing links: how another app asks the wallet to connect and sign |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build steps, CI gates, DCO sign-off |
 | [SECURITY.md](SECURITY.md) | Disclosure policy and how to verify a genuine build |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Bundled third-party material and its licences |

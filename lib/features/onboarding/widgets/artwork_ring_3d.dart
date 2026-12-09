@@ -65,7 +65,8 @@ class PerspectiveCarousel3D extends StatefulWidget {
 /// actually move, not on every rendered frame.
 typedef _CaptionState = ({int frontIndex, double opacity});
 
-class _PerspectiveCarousel3DState extends State<PerspectiveCarousel3D> {
+class _PerspectiveCarousel3DState extends State<PerspectiveCarousel3D>
+    with WidgetsBindingObserver {
   late three.ThreeJS threeJs;
   three.Group? carouselGroup;
   double rotationY = 0;
@@ -101,6 +102,7 @@ class _PerspectiveCarousel3DState extends State<PerspectiveCarousel3D> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Seed the caption with the pose at rotation 0, so the strip's first paint
     // matches the first animated frame instead of flashing a different card.
     _updateCaptionState();
@@ -110,6 +112,17 @@ class _PerspectiveCarousel3DState extends State<PerspectiveCarousel3D> {
     } else {
       _initThreeJs();
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (kE2eDisableGl || initFailed || !isInitialized) return;
+    final paused =
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached;
+    threeJs.pause = paused;
+    threeJs.ticker?.muted = paused;
   }
 
   void _initThreeJs() {
@@ -207,9 +220,20 @@ class _PerspectiveCarousel3DState extends State<PerspectiveCarousel3D> {
       sources.map((source) => _loadTexture(source)).toList(),
     );
 
+    // Share one front and one back curved geometry across every card instead of
+    // rebuilding identical vertex/normal buffers N times.
+    final sharedFrontGeom = _createCurvedCardGeometry();
+    final sharedBackGeom = _createCurvedCardGeometry(isBack: true);
+
     // Create cards with pre-loaded textures (sync)
     for (int i = 0; i < total; i++) {
-      final cardGroup = _createCardWithTexture(i, total, textures[i]);
+      final cardGroup = _createCardWithTexture(
+        i,
+        total,
+        textures[i],
+        frontGeom: sharedFrontGeom,
+        backGeom: sharedBackGeom,
+      );
       carouselGroup!.add(cardGroup);
     }
   }
@@ -242,13 +266,11 @@ class _PerspectiveCarousel3DState extends State<PerspectiveCarousel3D> {
   three.Group _createCardWithTexture(
     int index,
     int total,
-    three.Texture? texture,
-  ) {
+    three.Texture? texture, {
+    required three.BufferGeometry frontGeom,
+    required three.BufferGeometry backGeom,
+  }) {
     final group = three.Group();
-
-    // Create curved card geometry with rounded corners
-    final frontGeom = _createCurvedCardGeometry();
-    final backGeom = _createCurvedCardGeometry(isBack: true);
 
     // Front mesh — Lambert so AmbientLight + DirectionalLight shade the card
     // as it rotates through the ring. Geometry already has vertex normals
@@ -503,8 +525,9 @@ class _PerspectiveCarousel3DState extends State<PerspectiveCarousel3D> {
     return LayoutBuilder(
       builder: (context, constraints) {
         // Responsive sizing: use available width, height proportional (~1.2x width)
-        final screenWidth = MediaQuery.of(context).size.width;
-        final screenHeight = MediaQuery.of(context).size.height;
+        final screenSize = MediaQuery.sizeOf(context);
+        final screenWidth = screenSize.width;
+        final screenHeight = screenSize.height;
         final width = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : screenWidth * 0.9;
@@ -650,6 +673,7 @@ class _PerspectiveCarousel3DState extends State<PerspectiveCarousel3D> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     // `threeJs` is never initialized when the GL backend is skipped for E2E.
     // Disposed first so its animation loop stops writing to the notifier.
     if (!kE2eDisableGl) threeJs.dispose();
@@ -691,26 +715,28 @@ class _CarouselCaption extends StatelessWidget {
       builder: (context, state, _) {
         if (state.frontIndex >= infos.length) return const SizedBox.shrink();
         final info = infos[state.frontIndex];
-        return Opacity(
-          opacity: state.opacity,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                info.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: titleStyle,
+        final alpha = state.opacity.clamp(0.0, 1.0);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              info.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: titleStyle.copyWith(
+                color: colors.textPrimary.withValues(alpha: alpha),
               ),
-              const SizedBox(height: 2),
-              Text(
-                '@${info.artist}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: artistStyle,
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '@${info.artist}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: artistStyle.copyWith(
+                color: colors.textSecondary.withValues(alpha: alpha),
               ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     );

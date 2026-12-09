@@ -36,6 +36,31 @@ const _memoPrograms = {
   'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
   'Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH',
 };
+
+/// Well-known Solana programs and sysvars that are never DAS assets — skipped
+/// before sending speculative `getAssetBatch` payloads during browser reviews.
+const _nonAssetPrograms = {
+  solanaSystemProgram,
+  _computeBudgetProgram,
+  solanaTokenProgram,
+  solanaToken2022Program,
+  _lookupProgram,
+  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+  'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
+  'Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH',
+  'SysvarRent111111111111111111111111111111111',
+  'SysvarC1ock11111111111111111111111111111111',
+  'SysvarInstructions1111111111111111111111111',
+  'SysvarRecentB1ockHashes11111111111111111111',
+  'Stake11111111111111111111111111111111111111',
+  'Vote111111111111111111111111111111111111111',
+  'BPFLoaderUpgradeab1e11111111111111111111111',
+  'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s',
+  'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d',
+  'BGUMAp9Gq7iTEuizy4pqaxsTyUCBK68MDfK752saRPUY',
+};
+
 const _sol = ReviewAsset(id: solanaNativeMint, symbol: 'SOL', decimals: 9);
 
 /// A [SimulationReview.warnings] entry: the wallet signs for an instruction
@@ -273,12 +298,23 @@ class SolanaDappAdapter {
     BrowserTransactionTracker? tracker,
     SolanaLookupTableCache? lookupTables,
   }) : _rpc = rpc ?? _defaultRpc,
+       _assetCache = rpc == null ? _sharedAssetCache : {},
        _tracker = tracker ?? BrowserTransactionTracker.instance,
        _lookupTables = lookupTables ?? SolanaLookupTableCache.instance;
   final WalletManager walletManager;
   final DappRpc _rpc;
   final BrowserTransactionTracker _tracker;
   final SolanaLookupTableCache _lookupTables;
+
+  /// Session LRU cache for DAS asset metadata across browser transaction
+  /// reviews (keyed by `chain:assetId`). Scoped to default transport so unit
+  /// tests with custom fake RPCs stay isolated.
+  final Map<String, ({Map<String, Object?> data, DateTime expiresAt})>
+  _assetCache;
+  static final _sharedAssetCache =
+      <String, ({Map<String, Object?> data, DateTime expiresAt})>{};
+  static const _assetCacheTtl = Duration(minutes: 5);
+  static const _maxAssetCacheEntries = 256;
 
   /// Where [sendSigned] and [watchSigned] record receipts.
   BrowserTransactionTracker get tracker => _tracker;
@@ -583,10 +619,26 @@ class SolanaDappAdapter {
       chain: chain,
       lookup: (chain, signature) => _rpc(chain, 'getSignatureStatuses', [
         [signature],
-        {'searchTransactionHistory': true},
+        {'searchTransactionHistory': false},
       ]),
+      batchLookup: (chain, signatures) => _rpc(chain, 'getSignatureStatuses', [
+        signatures,
+        {'searchTransactionHistory': false},
+      ]),
+      historyLookup: _signatureHistory,
     );
   }
+
+  /// Signature statuses from the node's full history, not only its
+  /// recent-status cache. The tracker asks for this on a watch's last poll and
+  /// once the watch is about a minute old: a transaction that confirmed while
+  /// the app was suspended has left the recent cache by the time polling
+  /// resumes, and would otherwise end as "Status uncertain".
+  Future<Object?> _signatureHistory(String chain, List<String> signatures) =>
+      _rpc(chain, 'getSignatureStatuses', [
+        signatures,
+        {'searchTransactionHistory': true},
+      ]);
 
   Future<String> sendSigned(
     Uint8List bytes,
@@ -606,8 +658,13 @@ class SolanaDappAdapter {
       chain: chain,
       lookup: (chain, signature) => _rpc(chain, 'getSignatureStatuses', [
         [signature],
-        {'searchTransactionHistory': true},
+        {'searchTransactionHistory': false},
       ]),
+      batchLookup: (chain, signatures) => _rpc(chain, 'getSignatureStatuses', [
+        signatures,
+        {'searchTransactionHistory': false},
+      ]),
+      historyLookup: _signatureHistory,
     );
     try {
       final result = await _rpc(chain, 'sendTransaction', [
@@ -814,7 +871,17 @@ class SolanaDappAdapter {
           _computeBudgetProgram,
         }.contains(keys[ix.programIdIndex]),
       )) {
-        inspectedKeys = inspected.where((key) => key != address).toSet();
+        final programIds = {
+          for (final ix in message.instructions) keys[ix.programIdIndex],
+        };
+        inspectedKeys = inspected
+            .where(
+              (key) =>
+                  key != address &&
+                  !_nonAssetPrograms.contains(key) &&
+                  !programIds.contains(key),
+            )
+            .toSet();
         inspectedAssets = _assetBatch(chain, inspectedKeys.toList());
       }
       Map<String, Object?> before = const {};
@@ -1384,16 +1451,45 @@ class SolanaDappAdapter {
     List<String> ids,
   ) async {
     if (ids.isEmpty) return null;
+    final now = DateTime.now();
+    final cachedAssets = <Map<String, Object?>>[];
+    final uncachedIds = <String>[];
+    for (final id in ids) {
+      final cacheKey = '$chain:$id';
+      final entry = _assetCache[cacheKey];
+      if (entry != null && now.isBefore(entry.expiresAt)) {
+        cachedAssets.add(entry.data);
+      } else {
+        if (entry != null) _assetCache.remove(cacheKey);
+        uncachedIds.add(id);
+      }
+    }
+    if (uncachedIds.isEmpty) return cachedAssets;
+
     try {
-      final result = await _rpc(chain, 'getAssetBatch', [ids]);
-      return [
-        for (final raw in result as List)
-          if (_map(raw) case final asset
-              when asset['id'] is String && ids.contains(asset['id']))
-            asset,
-      ];
+      final result = await _rpc(chain, 'getAssetBatch', [uncachedIds]);
+      final fetched = <Map<String, Object?>>[];
+      final expiresAt = DateTime.now().add(_assetCacheTtl);
+      for (final raw in result as List) {
+        if (_map(raw) case final asset
+            when asset['id'] is String && uncachedIds.contains(asset['id'])) {
+          final id = asset['id']! as String;
+          final cacheKey = '$chain:$id';
+          _assetCache.remove(cacheKey);
+          _assetCache[cacheKey] = (data: asset, expiresAt: expiresAt);
+          while (_assetCache.length > _maxAssetCacheEntries) {
+            _assetCache.remove(_assetCache.keys.first);
+          }
+          fetched.add(asset);
+        }
+      }
+      return [...cachedAssets, ...fetched];
     } catch (_) {
-      // Metadata is decoration; unavailable DAS must not hide effects.
+      // Metadata is decoration; unavailable DAS must not hide effects. Null
+      // also when some ids were answered from the cache: a list would tell
+      // the caller the whole batch was served, and it would skip the second
+      // request that asks again for the ids that failed here. That request
+      // gets the cached ones from the cache.
       return null;
     }
   }

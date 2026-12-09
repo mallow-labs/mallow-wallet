@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -27,6 +28,7 @@ class _SuccessRippleState extends State<SuccessRipple>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _wave;
+  Timer? _hapticTimer;
 
   @override
   void initState() {
@@ -47,13 +49,14 @@ class _SuccessRippleState extends State<SuccessRipple>
   // reads as the ripple bursting and settling.
   void _fireHaptics() {
     HapticFeedback.mediumImpact();
-    Future.delayed(const Duration(milliseconds: 130), () {
+    _hapticTimer = Timer(const Duration(milliseconds: 130), () {
       if (mounted) HapticFeedback.lightImpact();
     });
   }
 
   @override
   void dispose() {
+    _hapticTimer?.cancel();
     _controller.dispose();
     super.dispose();
   }

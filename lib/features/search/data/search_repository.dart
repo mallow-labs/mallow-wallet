@@ -45,6 +45,7 @@ class ArtworkResultsPage {
 class SearchRepository {
   SearchRepository(
     this._api,
+    this._apiV2,
     this._dio, {
     // Tests pass a filter over fake stores. Kept out of the generated
     // construction, which uses the app's.
@@ -52,6 +53,7 @@ class SearchRepository {
   }) : _moderation = moderation ?? ModerationFilter.current;
 
   final api.MallowApiClient _api;
+  final api.MallowApiV2Client _apiV2;
   final Dio _dio;
   final ModerationFilter Function() _moderation;
 
@@ -126,7 +128,7 @@ class SearchRepository {
     return Result.guard(() async {
       switch (filterType) {
         case SearchFilterType.curations:
-          return _exploreCurations();
+          return _exploreCurations(page: page);
         case SearchFilterType.exhibitions:
           return _exploreExhibitions(page: page);
         default:
@@ -212,27 +214,29 @@ class SearchRepository {
     }).toList();
   }
 
-  Future<List<FilterResultItem>> _exploreCurations() async {
-    final response = await _api.getHomePopularCurations();
-    final moderation = _moderation();
-    return response.result.curations
-        .where(
-          (c) => !moderation.hidesCuration(
-            id: c.id,
-            slug: c.slug,
-            owner: c.owner?.address,
-          ),
-        )
-        .map((c) {
-          return FilterResultItem(
-            title: c.name,
-            subtitle: c.owner?.username ?? c.owner?.displayName,
-            thumbnailUrl: c.previewImageUrls.isNotEmpty
-                ? c.previewImageUrls.first
-                : null,
-          );
-        })
-        .toList();
+  /// One page of every public curation, most liked first: the list the
+  /// webapp's Explore → Curations tab shows under "Most liked". A full page
+  /// holds [kExplorePageSize] rows, which is how the bloc tells it has a
+  /// successor. Blocked and reported curations are dropped by the bloc, after
+  /// that count (see `SearchBloc._visibleFilterItems`).
+  Future<List<FilterResultItem>> _exploreCurations({int page = 0}) async {
+    final response = await _apiV2.getPublicCurations(
+      page: page,
+      pageSize: kExplorePageSize,
+      sort: 'most-liked',
+    );
+    return response.result.curations.map((c) {
+      final preview = c.previewArtworks.firstOrNull;
+      return FilterResultItem(
+        title: c.name,
+        thumbnailUrl: preview?.imageUrl,
+        nsfw: preview?.nsfw ?? false,
+        creatorUsername: c.curator.username,
+        creatorAddress: c.curator.address,
+        curationId: c.id,
+        artworkCount: c.artworkCount,
+      );
+    }).toList();
   }
 
   // ---------------------------------------------------------------------------

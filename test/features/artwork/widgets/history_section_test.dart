@@ -120,6 +120,28 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  // The badge names where an event happened. A marketplace this build does
+  // not know still happened somewhere else, and must read that way: never as
+  // nothing (which reads as Mallow), and never as a raw or null value.
+  group('marketplace badge', () {
+    test('known marketplaces keep their badge', () {
+      expect(marketSourceSuffix('magic-eden'), ' on ME');
+      expect(marketSourceSuffix('opensea'), ' on OpenSea');
+      expect(marketSourceSuffix('collector-crypt'), ' on CC');
+    });
+    test('Mallow, no source and the wire value unknown get none', () {
+      for (final source in [null, '', '  ', 'mallow', 'unknown', 'rafffle']) {
+        expect(marketSourceSuffix(source), '', reason: '$source');
+      }
+    });
+    test('a marketplace this build does not know gets a generic one', () {
+      final suffix = marketSourceSuffix('some-new-venue');
+      expect(suffix, ' on another marketplace');
+      expect(suffix, isNot(contains('null')));
+      expect(suffix, isNot(contains('some-new-venue')));
+    });
+  });
+
   group('set your own price', () {
     testWidgets('a SYOP listing prints the word, not a figure', (tester) async {
       stub([

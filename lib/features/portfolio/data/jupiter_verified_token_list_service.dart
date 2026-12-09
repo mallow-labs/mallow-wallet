@@ -124,21 +124,40 @@ class JupiterVerifiedTokenListService {
       unawaited(ensureCached());
     }
     final rows = await _database.searchJupiterTokenList(trimmed);
-    final tokens = [for (final row in rows) ?_toToken(row)];
-    tokens.sort((a, b) => _rank(a, trimmed).compareTo(_rank(b, trimmed)));
-    return tokens.take(_maxResults).toList();
+    final lowerQuery = trimmed.toLowerCase();
+    final ranked = [
+      for (final row in rows)
+        if (_toToken(row) case final token?)
+          (token: token, rank: _rank(token, trimmed, lowerQuery)),
+    ];
+    ranked.sort((a, b) => a.rank.compareTo(b.rank));
+    return ranked.take(_maxResults).map((entry) => entry.token).toList();
   }
 
   /// The highest-24h-volume verified tokens, highest first — the swap picker's
   /// "Popular" tab.
   ///
-  /// Unlike [search] this always awaits [ensureCached]: the tab has no local
-  /// rows to fall back on, so serving an empty list while the catalog is cold
-  /// would read as "there are no popular tokens". `ensureCached` returns
-  /// immediately once the catalog is fresh, so only the first run pays for it,
-  /// and a failed refresh still resolves — to whatever is cached, or empty.
+  /// Serves cached volume-ranked rows immediately while refreshing a stale
+  /// catalog in the background, and only awaits [ensureCached] when the cache
+  /// is cold or has no volume-ranked rows yet.
   Future<List<JupiterListToken>> popular({int limit = _maxPopular}) async {
-    await ensureCached();
+    if (!_fresh) {
+      final cachedAt = await _database.getJupiterTokenListCacheTime();
+      if (cachedAt == null) {
+        await ensureCached();
+      } else {
+        final cachedRows = await _database.topJupiterTokensByVolume(
+          limit: limit,
+        );
+        if (cachedRows.isNotEmpty) {
+          unawaited(ensureCached());
+          return [for (final row in cachedRows) ?_toToken(row)];
+        }
+        await ensureCached();
+      }
+    } else {
+      unawaited(ensureCached());
+    }
     final rows = await _database.topJupiterTokensByVolume(limit: limit);
     return [for (final row in rows) ?_toToken(row)];
   }
@@ -164,15 +183,14 @@ class JupiterVerifiedTokenListService {
 
   /// Lower is better: exact symbol, symbol prefix, name prefix, then the rest.
   /// Without this a search for `SOL` buries `SOL` under every `…SOL…` name.
-  int _rank(JupiterListToken token, String query) {
-    final q = query.toLowerCase();
+  int _rank(JupiterListToken token, String query, String lowerQuery) {
     final symbol = token.symbol.toLowerCase();
     final name = token.name.toLowerCase();
-    if (symbol == q || token.mint == query) return 0;
-    if (symbol.startsWith(q)) return 1;
-    if (name == q) return 2;
-    if (name.startsWith(q)) return 3;
-    if (symbol.contains(q)) return 4;
+    if (symbol == lowerQuery || token.mint == query) return 0;
+    if (symbol.startsWith(lowerQuery)) return 1;
+    if (name == lowerQuery) return 2;
+    if (name.startsWith(lowerQuery)) return 3;
+    if (symbol.contains(lowerQuery)) return 4;
     return 5;
   }
 

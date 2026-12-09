@@ -13,7 +13,6 @@ import '../../../di.dart';
 import '../../../shared/pagination/pagination_scroll_listener.dart';
 import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/widgets/art_menu_tab.dart';
-import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/mallow_refresh_indicator.dart';
 import '../../../shared/widgets/mallow_svg_icon.dart';
 import '../../../shared/widgets/state_viewer.dart';
@@ -28,7 +27,6 @@ import '../services/portfolio_bloc.dart';
 import '../widgets/all_art_grid.dart';
 import '../widgets/all_art_detail.dart';
 import '../widgets/all_art_masonry.dart';
-import '../widgets/all_art_skeleton.dart';
 import '../widgets/art_group_grid_tile.dart';
 import '../widgets/art_group_skeleton.dart';
 import '../widgets/art_group_tile.dart';
@@ -199,6 +197,7 @@ class _LoadedContentState extends State<_LoadedContent> {
     super.initState();
     _paginationListener = PaginationScrollListener(
       controller: _scrollController,
+      viewportTriggerRatio: PaginationScrollListener.artworkTriggerRatio,
       onLoadMore: () {
         final bloc = context.read<PortfolioBloc>();
         final s = bloc.state;
@@ -455,18 +454,11 @@ class _LoadedContentState extends State<_LoadedContent> {
         ? state.isLoadingMoreListed
         : state.isLoadingMoreAllArt;
 
-    if (artworks.isEmpty && isLoading) {
-      // Fetch in flight with nothing to show — shimmer tiles in the active
-      // layout instead of a blank tab.
-      return [
-        switch (state.artworkViewMode) {
-          ArtworkViewMode.masonry => const AllArtSkeletonMasonry(),
-          ArtworkViewMode.detail => const AllArtSkeletonDetail(),
-          ArtworkViewMode.grid => const AllArtSkeletonGrid(),
-        },
-      ];
-    }
-    if (artworks.isEmpty) {
+    // With nothing to show yet, a fetch in flight fills the active layout with
+    // loading tiles instead of leaving the tab blank.
+    final showLoadingTiles = isLoadingMore || (artworks.isEmpty && isLoading);
+
+    if (artworks.isEmpty && !showLoadingTiles) {
       return [
         SliverFillRemaining(
           hasScrollBody: false,
@@ -481,65 +473,68 @@ class _LoadedContentState extends State<_LoadedContent> {
 
     final content = switch (state.artworkViewMode) {
       ArtworkViewMode.masonry => AllArtMasonry(
+        // One per tab: a tab change is not a page landing.
+        key: ValueKey(state.activeTab),
         artworks: artworks,
+        isLoading: showLoadingTiles,
         heroSource: _kYourArtHeroSource,
         onTap: onTap,
         onLongPress: onLongPress,
       ),
       ArtworkViewMode.detail => AllArtDetail(
         artworks: artworks,
+        isLoading: showLoadingTiles,
         heroSource: _kYourArtHeroSource,
         onTap: onTap,
         onLongPress: onLongPress,
       ),
       ArtworkViewMode.grid => AllArtGrid(
         artworks: artworks,
+        isLoading: showLoadingTiles,
         heroSource: _kYourArtHeroSource,
         onTap: onTap,
         onLongPress: onLongPress,
       ),
     };
 
-    return [
-      content,
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: MallowTheme.spacingMd),
-          child: isLoadingMore
-              ? const Center(child: MallowLoadingIndicator())
-              : const SizedBox.shrink(),
-        ),
-      ),
-    ];
+    return [content];
   }
 
   Widget _buildGroupList(BuildContext context) {
     return SliverList(
-      delegate: SliverChildBuilderDelegate((context, index) {
-        // Alternating items and dividers
-        final itemIndex = index ~/ 2;
-        final isDivider = index.isOdd;
+      delegate: SliverChildBuilderDelegate(
+        (context, index) {
+          // Alternating items and dividers
+          final itemIndex = index ~/ 2;
+          final isDivider = index.isOdd;
 
-        if (isDivider) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: MallowTheme.spacing20,
-              vertical: MallowTheme.spacingMd,
-            ),
-            child: Divider(height: 1, color: context.mallowColors.dividerLight),
+          if (isDivider) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: MallowTheme.spacing20,
+                vertical: MallowTheme.spacingMd,
+              ),
+              child: Divider(
+                height: 1,
+                color: context.mallowColors.dividerLight,
+              ),
+            );
+          }
+
+          final group = state.groups[itemIndex];
+          return ArtGroupTile(
+            name: group.name,
+            imageUrls: group.thumbnailUrl != null ? [group.thumbnailUrl!] : [],
+            count: group.artworkCount,
+            displayType: _mapGroupType(group.type),
+            collectionName: group.creatorName,
+            onTap: () => _openGroup(context, group),
           );
-        }
-
-        final group = state.groups[itemIndex];
-        return ArtGroupTile(
-          name: group.name,
-          imageUrls: group.thumbnailUrl != null ? [group.thumbnailUrl!] : [],
-          count: group.artworkCount,
-          displayType: _mapGroupType(group.type),
-          collectionName: group.creatorName,
-          onTap: () => _openGroup(context, group),
-        );
-      }, childCount: state.groups.length * 2 - 1),
+        },
+        childCount: state.groups.length * 2 - 1,
+        addAutomaticKeepAlives: false,
+        addRepaintBoundaries: false,
+      ),
     );
   }
 
@@ -553,17 +548,24 @@ class _LoadedContentState extends State<_LoadedContent> {
           crossAxisSpacing: 12,
           childAspectRatio: 170.5 / 222,
         ),
-        delegate: SliverChildBuilderDelegate((context, index) {
-          final group = state.groups[index];
-          return ArtGroupGridTile(
-            name: group.name,
-            imageUrls: group.thumbnailUrl != null ? [group.thumbnailUrl!] : [],
-            count: group.artworkCount,
-            displayType: _mapGridGroupType(group.type),
-            collectionName: group.creatorName,
-            onTap: () => _openGroup(context, group),
-          );
-        }, childCount: state.groups.length),
+        delegate: SliverChildBuilderDelegate(
+          (context, index) {
+            final group = state.groups[index];
+            return ArtGroupGridTile(
+              name: group.name,
+              imageUrls: group.thumbnailUrl != null
+                  ? [group.thumbnailUrl!]
+                  : [],
+              count: group.artworkCount,
+              displayType: _mapGridGroupType(group.type),
+              collectionName: group.creatorName,
+              onTap: () => _openGroup(context, group),
+            );
+          },
+          childCount: state.groups.length,
+          addAutomaticKeepAlives: false,
+          addRepaintBoundaries: false,
+        ),
       ),
     );
   }

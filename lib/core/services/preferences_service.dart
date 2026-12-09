@@ -41,6 +41,7 @@ class PreferencesService {
   static const _kCurrency = 'pref_currency';
   static const _kTheme = 'pref_theme';
   static const _kPushNotifications = 'pref_push_notifications';
+  static const _kPushTransfers = 'pref_push_transfers';
   // Device-scoped: tracks whether we've triggered the OS push-permission
   // dialog. Not cleared on logout — OS permission state is also device-scoped.
   static const _kHasPromptedForPushPermission =
@@ -83,6 +84,9 @@ class PreferencesService {
   static const _kAnalyticsQueue = 'pref_analytics_queue';
   // Device-scoped: epoch ms of the last `Logged In` event, for its throttle.
   static const _kLoggedInTrackedAt = 'pref_analytics_logged_in_at';
+  // Device-scoped: the one-time rating prompt has been requested (managed by
+  // `AppReviewService`).
+  static const _kAppReviewRequested = 'pref_app_review_requested';
   static const _kTokenMetadataCache = 'pref_token_metadata_cache';
   static const _kProgramLabelCache = 'pref_program_label_cache';
   static const _kBrowserSitesCache = 'pref_browser_sites_cache';
@@ -187,6 +191,18 @@ class PreferencesService {
   Future<void> setLastLoggedInTrackedAt(DateTime at) =>
       _prefs.setInt(_kLoggedInTrackedAt, at.millisecondsSinceEpoch);
 
+  // ── App review ──────────────────────────────────────────────────────────────
+
+  /// Whether the one-time rating prompt has been requested on this device
+  /// (managed by `AppReviewService`). It records the request, not a showing:
+  /// neither OS reports whether its prompt appeared.
+  bool get appReviewRequested => _prefs.getBool(_kAppReviewRequested) ?? false;
+
+  Future<void> setAppReviewRequested(bool value) =>
+      _prefs.setBool(_kAppReviewRequested, value);
+
+  // ── Fetched-list caches ─────────────────────────────────────────────────────
+
   /// JSON-encoded `{mint: {symbol, decimals, imageUrl, fetchedAt}}` map of
   /// token metadata resolved from DAS. It includes full metadata for mints the
   /// static registry doesn't key and image enrichment for registered mints
@@ -231,6 +247,14 @@ class PreferencesService {
   Future<void> setPushNotificationsEnabled(bool enabled) =>
       _prefs.setBool(_kPushNotifications, enabled);
 
+  /// Whether this device wants a push when one of its wallets receives a
+  /// token or an artwork. On until the user turns it off, and only meaningful
+  /// while [pushNotificationsEnabled] is on.
+  bool get pushTransfersEnabled => _prefs.getBool(_kPushTransfers) ?? true;
+
+  Future<void> setPushTransfersEnabled(bool enabled) =>
+      _prefs.setBool(_kPushTransfers, enabled);
+
   bool get hasPromptedForPushPermission =>
       _prefs.getBool(_kHasPromptedForPushPermission) ?? false;
 
@@ -273,10 +297,10 @@ class PreferencesService {
 
   // ── Curation View ───────────────────────────────────────────────────────
 
-  /// Whether [curationId] is in the device-local liked set. Stand-in until
-  /// mallow_api exposes a curation-like endpoint: not synced to the server
-  /// and not scoped per profile, so it only reflects likes made on this
-  /// device (see CurationScreen._toggleCurationLike).
+  /// Whether [curationId] was liked on this device by a build from before
+  /// curation likes were stored on the server. Nothing adds to the set any
+  /// more: an entry goes once the server has the like, or the user takes it
+  /// back (see CurationScreen._loadLikes).
   bool isCurationLiked(String curationId) =>
       (_prefs.getStringList(_kLikedCurations) ?? []).contains(curationId);
 

@@ -23,7 +23,7 @@ import '../services/manage_collection_artworks_bloc.dart';
 
 /// Full-screen "add artworks to a collection" flow. Shows the signer's owned
 /// (non-printable) artworks as a searchable checklist; confirming builds and
-/// signs the membership tx(s) via `POST /v2/tx/nft/edit-collection-artworks`.
+/// signs the membership tx(s) via `POST /v3/tx/nft/edit-collection-artworks`.
 ///
 /// Reached from the collection screen / edit-collection context and from the
 /// post-create success sheet ("Add artworks").
@@ -175,6 +175,8 @@ class _ArtworkChecklist extends StatelessWidget {
         }
         return ListView.separated(
           padding: EdgeInsets.zero,
+          addAutomaticKeepAlives: false,
+          addRepaintBoundaries: false,
           itemCount: artworks.length,
           separatorBuilder: (_, _) => const SizedBox(height: 8),
           itemBuilder: (context, index) {

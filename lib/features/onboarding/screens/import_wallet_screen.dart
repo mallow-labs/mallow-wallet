@@ -12,6 +12,7 @@ import '../../../core/observability/app_logger.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/router/auth_state_notifier.dart';
 import '../../../core/services/wallet_repository.dart';
+import '../../../core/session/session_manager.dart';
 import '../../../di.dart';
 import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/widgets/loading_indicator.dart';
@@ -254,6 +255,9 @@ class _ImportWalletScreenState extends State<ImportWalletScreen> {
         final walletRepo = sl<WalletRepository>();
         await walletRepo.createSeedPhrase(mnemonic);
         _trackImported();
+        // A phrase whose first account a mallow profile links starts the
+        // session on that profile rather than on the local account.
+        await sl<SessionManager>().adoptImportedProfile();
         final authNotifier = sl<AuthStateNotifier>();
         authNotifier.onWalletCreated();
 

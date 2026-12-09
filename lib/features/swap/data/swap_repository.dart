@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:injectable/injectable.dart';
 import 'package:jupiter_aggregator/jupiter_aggregator.dart';
-import 'package:solana/dto.dart' show Encoding;
 import 'package:solana/solana.dart'
     show Ed25519HDPublicKey, TokenProgramType, findAssociatedTokenAddress;
 
@@ -51,6 +50,8 @@ class SwapRepository {
   /// How long a referral token account found missing stays assumed missing.
   /// Existing accounts are cached for the session: they are never closed.
   static const _missingFeeAccountTtl = Duration(minutes: 10);
+  static const _errorFeeAccountTtl = Duration(seconds: 60);
+  final Map<String, DateTime> _erroredFeeAccounts = {};
 
   final Map<String, DateTime> _missingFeeAccounts = {};
   final Set<String> _existingFeeAccounts = {};
@@ -147,15 +148,21 @@ class SwapRepository {
 
   /// The token accounts that can collect the fee in [mint] for
   /// [referralAccount]: its associated token account under the classic token
+  static final Map<String, List<String>> _referralFeeAccountsCache = {};
+
+  /// The two candidate fee accounts for [mint] under [referralAccount]: classic
   /// program, then under Token-2022. These are where the referral account
   /// holds the fees Ultra already collects for it.
   static Future<List<String>> referralFeeAccounts({
     required String referralAccount,
     required String mint,
   }) async {
+    final cacheKey = '$referralAccount:$mint';
+    final cached = _referralFeeAccountsCache[cacheKey];
+    if (cached != null) return cached;
     final owner = Ed25519HDPublicKey.fromBase58(referralAccount);
     final mintKey = Ed25519HDPublicKey.fromBase58(mint);
-    return [
+    final accounts = [
       for (final program in [
         TokenProgramType.tokenProgram,
         TokenProgramType.token2022Program,
@@ -166,48 +173,77 @@ class SwapRepository {
           tokenProgramType: program,
         )).toBase58(),
     ];
+    _referralFeeAccountsCache[cacheKey] = accounts;
+    return accounts;
   }
 
   /// The first existing fee account for [mints], in order, or null when no
-  /// referral account is configured or none exists. An RPC failure reads as
-  /// missing: losing the fee on one swap beats a swap that cannot land.
+  /// referral account is configured or none exists. Checks all uncached
+  /// candidate ATAs in a single batched `getMultipleAccounts` RPC call instead
+  /// of sequential `getAccountInfo` round-trips. An RPC failure reads as
+  /// missing and is briefly negative-cached so a node blip does not hammer the
+  /// RPC on every 5s quote refresh.
   Future<String?> _resolveFeeAccount(List<String> mints) async {
     final referralAccount = Config.jupiterReferralAccount;
     if (referralAccount.isEmpty) return null;
+
+    final candidates = <String>[];
     for (final mint in mints) {
-      final candidates = await referralFeeAccounts(
-        referralAccount: referralAccount,
-        mint: mint,
+      candidates.addAll(
+        await referralFeeAccounts(referralAccount: referralAccount, mint: mint),
       );
-      for (final address in candidates) {
-        if (await _feeAccountExists(address)) return address;
+    }
+    if (candidates.isEmpty) return null;
+
+    // Fast path: return the first known-existing candidate in priority order,
+    // stopping before any unknown candidate that sits ahead of it.
+    final now = DateTime.now();
+    final toCheck = <String>[];
+    for (final address in candidates) {
+      if (_existingFeeAccounts.contains(address)) {
+        if (toCheck.isEmpty) return address;
+        break;
       }
+      final missingAt = _missingFeeAccounts[address];
+      if (missingAt != null &&
+          now.difference(missingAt) < _missingFeeAccountTtl) {
+        continue;
+      }
+      final erroredAt = _erroredFeeAccounts[address];
+      if (erroredAt != null &&
+          now.difference(erroredAt) < _errorFeeAccountTtl) {
+        continue;
+      }
+      toCheck.add(address);
+    }
+
+    if (toCheck.isNotEmpty) {
+      try {
+        final lamportsByAddress = await _rpcService
+            .getAccountLamportsForAddresses(toCheck);
+        final checkedAt = DateTime.now();
+        for (final address in toCheck) {
+          final lamports = lamportsByAddress[address] ?? 0;
+          if (lamports > 0) {
+            _existingFeeAccounts.add(address);
+            _missingFeeAccounts.remove(address);
+            _erroredFeeAccounts.remove(address);
+          } else {
+            _missingFeeAccounts[address] = checkedAt;
+            _erroredFeeAccounts.remove(address);
+          }
+        }
+      } catch (_) {
+        final failedAt = DateTime.now();
+        for (final address in toCheck) {
+          _erroredFeeAccounts[address] = failedAt;
+        }
+      }
+    }
+
+    for (final address in candidates) {
+      if (_existingFeeAccounts.contains(address)) return address;
     }
     return null;
-  }
-
-  Future<bool> _feeAccountExists(String address) async {
-    if (_existingFeeAccounts.contains(address)) return true;
-    final missingAt = _missingFeeAccounts[address];
-    if (missingAt != null &&
-        DateTime.now().difference(missingAt) < _missingFeeAccountTtl) {
-      return false;
-    }
-    try {
-      // base64: the RPC's base58 default rejects a 165-byte token account.
-      final info = await _rpcService.getAccountInfo(
-        address,
-        encoding: Encoding.base64,
-      );
-      if (info.value != null) {
-        _existingFeeAccounts.add(address);
-        _missingFeeAccounts.remove(address);
-        return true;
-      }
-      _missingFeeAccounts[address] = DateTime.now();
-      return false;
-    } catch (_) {
-      return false;
-    }
   }
 }

@@ -20,20 +20,38 @@ import 'token_repository.dart';
 /// [TokenRepository.calculateTotalValue] is a chain-agnostic sum, so it stays
 /// the one place a list of holdings becomes a USD number.
 
-/// Cached USD total for [address], or null when that chain's cache holds no
-/// rows for it — callers render "still resolving" for a missing entry, which a
-/// genuine $0 must not be confused with.
+/// Cached USD total for [address], or null when that chain's cache has never
+/// been populated for it — callers render "still resolving" for a missing
+/// entry, while a freshly-fetched empty wallet returns `0.0` rather than
+/// staying permanently in shimmer/stale state.
 Future<double?> cachedWalletTotalUsd(String address) async {
   final repo = sl<TokenRepository>();
-  final cached = switch (Chain.fromAddress(address)) {
+  final chain = Chain.fromAddress(address);
+  final cached = switch (chain) {
     Chain.ethereum => await sl<EthereumTokenService>().getCachedBalances(
       address,
     ),
     Chain.tezos => await sl<TezosTokenService>().getCachedBalances(address),
     Chain.solana => await repo.getCachedBalances(address),
   };
-  return cached.isEmpty ? null : repo.calculateTotalValue(cached);
+  if (cached.isNotEmpty) return repo.calculateTotalValue(cached);
+  final fetchedAt = switch (chain) {
+    Chain.ethereum => await sl<EthereumTokenService>().getCacheTimestamp(
+      address,
+    ),
+    Chain.tezos => await sl<TezosTokenService>().getCacheTimestamp(address),
+    Chain.solana => await repo.getCacheTimestamp(address),
+  };
+  return fetchedAt != null ? 0.0 : null;
 }
+
+/// Whether [address]'s cached balance on its own chain is stale or absent.
+Future<bool> isWalletBalanceCacheStale(String address) =>
+    switch (Chain.fromAddress(address)) {
+      Chain.ethereum => sl<EthereumTokenService>().isCacheStale(address),
+      Chain.tezos => sl<TezosTokenService>().isCacheStale(address),
+      Chain.solana => sl<TokenRepository>().isCacheStale(address),
+    };
 
 /// Fresh USD total for [address] from that chain's backend, write-through
 /// cached so the drawer and the tokens tab share one warm cache.

@@ -49,10 +49,14 @@ class ActiveNetworks {
   /// The chains switched **off** for the current scope.
   Future<Set<Chain>> disabled() async {
     final scope = await _session.settingsScopeId();
+    final enabled = await Future.wait([
+      for (final chain in togglable)
+        _storage.loadNetworkEnabled(chain, scope: scope),
+    ]);
     final off = <Chain>{};
-    for (final chain in togglable) {
-      if (!await _storage.loadNetworkEnabled(chain, scope: scope)) {
-        off.add(chain);
+    for (var i = 0; i < togglable.length; i++) {
+      if (!enabled[i]) {
+        off.add(togglable[i]);
       }
     }
     return off;

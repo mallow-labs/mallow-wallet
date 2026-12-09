@@ -11,8 +11,12 @@ import '../../../shared/widgets/tappable.dart';
 import '../staking_format.dart';
 import 'staking_stat_card.dart';
 
-/// Leaderboard tab: estimated-prize + SP/day cards, the user's own pinned row,
-/// then the ranked list. Matches the Figma spec.
+/// Leaderboard tab: the user's own pinned row, then the ranked list.
+///
+/// While a reward season runs ([StakingDataResponse.hasRewardSeason]) it also
+/// shows the estimated-prize and SP/day cards and each row's points. Without
+/// one the list is the largest stakers by SOL staked, and nothing on the tab
+/// mentions points or a prize.
 class StakingLeaderboardTab extends StatelessWidget {
   const StakingLeaderboardTab({
     required this.data,
@@ -34,43 +38,48 @@ class StakingLeaderboardTab extends StatelessWidget {
 
   double get _estimatedPrize {
     final mine = _myEntry;
+    final rewardPool = data.currentSeason?.rewardPool ?? 0;
     if (mine == null || data.totalSeasonPoints <= 0) return 0;
-    return (mine.points /
-            data.totalSeasonPoints *
-            data.currentSeason.rewardPool)
-        .floorToDouble();
+    return (mine.points / data.totalSeasonPoints * rewardPool).floorToDouble();
   }
 
   @override
   Widget build(BuildContext context) {
     final mine = _myEntry;
+    final showPoints = data.hasRewardSeason;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: StakingStatCard(
-                label: 'Estimated SMORES prize',
-                value: '${StakingFormat.withCommas(_estimatedPrize)} SMORES',
+        if (showPoints) ...[
+          Row(
+            children: [
+              Expanded(
+                child: StakingStatCard(
+                  label: 'Estimated SMORES prize',
+                  value: '${StakingFormat.withCommas(_estimatedPrize)} SMORES',
+                ),
               ),
-            ),
-            const SizedBox(width: MallowTheme.spacing12),
-            Expanded(
-              child: StakingStatCard(
-                label: 'Staking points / day',
-                value: '${StakingFormat.sp(data.userData.spPerDay)} SP',
+              const SizedBox(width: MallowTheme.spacing12),
+              Expanded(
+                child: StakingStatCard(
+                  label: 'Staking points / day',
+                  value: '${StakingFormat.sp(data.userData.spPerDay)} SP',
+                ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: MallowTheme.spacingLg),
+            ],
+          ),
+          const SizedBox(height: MallowTheme.spacingLg),
+        ],
         Expanded(
           child: ListView(
             padding: EdgeInsets.only(bottom: sheetBottomInset(context)),
             children: [
               if (mine != null) ...[
-                _LeaderboardRow(entry: mine, isYou: true),
+                _LeaderboardRow(
+                  entry: mine,
+                  isYou: true,
+                  showPoints: showPoints,
+                ),
                 const SizedBox(height: MallowTheme.spacingSm),
                 Divider(height: 1, color: context.mallowColors.dividerLight),
                 const SizedBox(height: MallowTheme.spacingSm),
@@ -83,7 +92,10 @@ class StakingLeaderboardTab extends StatelessWidget {
                     padding: const EdgeInsets.only(
                       bottom: MallowTheme.spacingSm,
                     ),
-                    child: _LeaderboardRow(entry: entry),
+                    child: _LeaderboardRow(
+                      entry: entry,
+                      showPoints: showPoints,
+                    ),
                   ),
             ],
           ),
@@ -94,9 +106,17 @@ class StakingLeaderboardTab extends StatelessWidget {
 }
 
 class _LeaderboardRow extends StatelessWidget {
-  const _LeaderboardRow({required this.entry, this.isYou = false});
+  const _LeaderboardRow({
+    required this.entry,
+    required this.showPoints,
+    this.isYou = false,
+  });
 
   final StakingLeaderboardEntry entry;
+
+  /// Whether to draw the row's SP chip. Off when no reward season is running:
+  /// every entry's points are `0` then, and the row ends at the SOL staked.
+  final bool showPoints;
   final bool isYou;
 
   @override
@@ -141,8 +161,10 @@ class _LeaderboardRow extends StatelessWidget {
             '${StakingFormat.sol(entry.stakedAmountSol)} SOL',
             style: MallowTheme.uiCaption.copyWith(color: colors.textSecondary),
           ),
-          const SizedBox(width: MallowTheme.spacingSm),
-          _Chip(text: '${StakingFormat.sp(entry.points)} SP'),
+          if (showPoints) ...[
+            const SizedBox(width: MallowTheme.spacingSm),
+            _Chip(text: '${StakingFormat.sp(entry.points)} SP'),
+          ],
         ],
       ),
     );

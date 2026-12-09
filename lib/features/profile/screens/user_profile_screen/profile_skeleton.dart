@@ -102,78 +102,8 @@ class _ProfileSkeleton extends StatelessWidget {
             ),
           ),
         ),
-        // Content skeleton rows
-        SliverList(
-          delegate: SliverChildBuilderDelegate(
-            (context, index) => Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: MallowTheme.spacing20,
-                vertical: MallowTheme.spacingMd,
-              ),
-              child: Row(
-                children: [
-                  ShimmerBox(
-                    width: 60,
-                    height: 60,
-                    borderRadius: BorderRadius.circular(
-                      MallowTheme.radiusPrimary,
-                    ),
-                  ),
-                  const SizedBox(width: MallowTheme.spacingMd),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        ShimmerBox(
-                          width: 160,
-                          height: 15,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        const SizedBox(height: 6),
-                        ShimmerBox(
-                          width: 100,
-                          height: 13,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            childCount: 5,
-          ),
-        ),
+        const AllArtMasonry(artworks: [], isLoading: true),
       ],
-    );
-  }
-}
-
-/// Shimmer skeleton for content area while artworks/groups are loading.
-class _ContentSkeleton extends StatelessWidget {
-  const _ContentSkeleton();
-
-  @override
-  Widget build(BuildContext context) {
-    return SliverPadding(
-      padding: const EdgeInsets.symmetric(horizontal: MallowTheme.spacing20),
-      sliver: SliverGrid(
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-        ),
-        delegate: SliverChildBuilderDelegate(
-          addAutomaticKeepAlives: false,
-          addRepaintBoundaries: false,
-          (context, index) => ShimmerBox(
-            width: double.infinity,
-            height: double.infinity,
-            borderRadius: BorderRadius.circular(MallowTheme.radiusPrimary),
-          ),
-          childCount: 6,
-        ),
-      ),
     );
   }
 }

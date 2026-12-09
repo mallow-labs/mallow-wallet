@@ -17,7 +17,7 @@ import 'package:mallow_api/mallow_api.dart' show EditionLiveState, SupplyType;
 ///
 /// Priority order — identical to the sheet's (`_isEditionMaster` in
 /// `lib/features/artwork/services/artwork_action_state.dart`):
-///  1. [editionState] — live DAS edition state (`GET /v2/editions/{mint}`),
+///  1. [editionState] — live DAS edition state (`GET /v3/editions/{mint}`),
 ///     the authoritative signal.
 ///  2. [isMasterEdition] — the server-derived `/byMint` flag.
 ///  3. [supplyType] — indexer proxy, `limited-edition` / `open-edition` only.

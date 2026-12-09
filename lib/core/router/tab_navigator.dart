@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -12,7 +10,6 @@ import '../../features/home/screens/home_screen.dart';
 import '../../features/portfolio/screens/tokens_tab_content.dart';
 import '../../features/home/widgets/account_menu_drawer.dart';
 import '../../features/home/widgets/drawer_signal.dart';
-import '../../features/accounts/services/account_wallet_bloc.dart';
 import '../../features/wallets/services/wallet_drawer_bloc.dart';
 import '../../features/portfolio/screens/your_art_screen.dart';
 import '../../features/portfolio/services/token_balance_bloc.dart';
@@ -42,13 +39,19 @@ class _TabNavigatorState extends State<TabNavigator>
   static const _menuWidth = 300.0;
   static const _edgeSwipeWidth = 20.0;
 
-  // Live balance blocs created by the [MultiBlocProvider] below. Captured here
-  // so the foreground refresh can target the on-screen instances — they are
-  // factory-scoped, so resolving fresh ones from the locator would refresh
-  // orphans, not what the user sees. Ownership/disposal stays with the
-  // providers; these are non-owning references.
+  // Live balance bloc created by the [MultiBlocProvider] below. Captured here
+  // so the foreground refresh can target the on-screen instance — it is
+  // factory-scoped, so resolving a fresh one from the locator would refresh an
+  // orphan, not what the user sees. Ownership/disposal stays with the provider;
+  // this is a non-owning reference.
   TokenBalanceBloc? _tokenBalanceBloc;
-  AccountWalletBloc? _accountWalletBloc;
+
+  /// Only refresh balances on resume after a genuine backgrounding (`paused` or
+  /// `hidden`), and throttle back-to-back resumes — transient `inactive` states
+  /// (Face ID, share sheet, OAuth) must not stampede multi-chain RPCs.
+  bool _wasBackgrounded = false;
+  DateTime? _lastResumeRefreshAt;
+  static const _resumeRefreshCooldown = Duration(seconds: 30);
 
   /// Whether this TabNavigator is currently registered as a "show" with
   /// [NavBarState]. Tracked locally so request/release stay balanced if
@@ -285,9 +288,18 @@ class _TabNavigatorState extends State<TabNavigator>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    if (state != AppLifecycleState.resumed) return;
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _wasBackgrounded = true;
+      return;
+    }
+    if (state != AppLifecycleState.resumed || !_wasBackgrounded) return;
+    _wasBackgrounded = false;
+    final now = DateTime.now();
+    final last = _lastResumeRefreshAt;
+    if (last != null && now.difference(last) < _resumeRefreshCooldown) return;
+    _lastResumeRefreshAt = now;
     _tokenBalanceBloc?.add(const TokenBalanceEvent.refresh());
-    _accountWalletBloc?.add(const AccountWalletEvent.refreshBalances());
   }
 
   @override
@@ -344,11 +356,6 @@ class _TabNavigatorState extends State<TabNavigator>
           ),
           BlocProvider(
             create: (_) =>
-                _accountWalletBloc = sl<AccountWalletBloc>()
-                  ..add(const AccountWalletEvent.load()),
-          ),
-          BlocProvider(
-            create: (_) =>
                 sl<WalletDrawerBloc>()..add(const WalletDrawerEvent.load()),
           ),
         ],
@@ -386,50 +393,33 @@ class _TabNavigatorState extends State<TabNavigator>
               });
             }
 
-            return BlocListener<WalletDrawerBloc, WalletDrawerState>(
-              listenWhen: (prev, curr) {
-                final prevId = prev.maybeWhen(
-                  loaded: (_, _, activeWalletId, _, _, _) => activeWalletId,
-                  offline: (_, activeWalletId, _) => activeWalletId,
-                  orElse: () => null,
-                );
-                final currId = curr.maybeWhen(
-                  loaded: (_, _, activeWalletId, _, _, _) => activeWalletId,
-                  offline: (_, activeWalletId, _) => activeWalletId,
-                  orElse: () => null,
-                );
-                return currId != null && prevId != currId;
-              },
-              listener: (context, state) {
-                context.read<TokenBalanceBloc>().add(
-                  const TokenBalanceEvent.load(),
-                );
-              },
-              child: MenuDrawerController(
-                toggle: _toggleDrawer,
-                open: _openDrawer,
-                close: _closeDrawer,
-                // Repurpose the Android back gesture/button on a tab root:
-                // open the drawer if closed, close it if open. Prevents the
-                // app from exiting on left-edge swipe and gives the swipe
-                // an in-app meaning, since Android caps gesture-exclusion
-                // at 200dp/side and we can't reserve the full edge for the
-                // drawer's own GestureDetector. Routes pushed on top of
-                // TabNavigator are unaffected and still pop normally.
-                child: PopScope(
-                  canPop: false,
-                  onPopInvokedWithResult: (didPop, _) {
-                    if (didPop) return;
-                    if (_drawerController.value > 0) {
-                      _closeDrawer();
-                    } else {
-                      _openDrawer();
-                    }
-                  },
-                  child: Scaffold(
-                    backgroundColor: context.mallowColors.bgSurface,
-                    body: _buildBody(context),
-                  ),
+            // TokenBalanceBloc already listens directly to WalletManager via
+            // WalletChangeListening, so no WalletDrawerBloc listener is needed
+            // here (a second listener caused duplicate loads on every switch).
+            return MenuDrawerController(
+              toggle: _toggleDrawer,
+              open: _openDrawer,
+              close: _closeDrawer,
+              // Repurpose the Android back gesture/button on a tab root:
+              // open the drawer if closed, close it if open. Prevents the
+              // app from exiting on left-edge swipe and gives the swipe
+              // an in-app meaning, since Android caps gesture-exclusion
+              // at 200dp/side and we can't reserve the full edge for the
+              // drawer's own GestureDetector. Routes pushed on top of
+              // TabNavigator are unaffected and still pop normally.
+              child: PopScope(
+                canPop: false,
+                onPopInvokedWithResult: (didPop, _) {
+                  if (didPop) return;
+                  if (_drawerController.value > 0) {
+                    _closeDrawer();
+                  } else {
+                    _openDrawer();
+                  }
+                },
+                child: Scaffold(
+                  backgroundColor: context.mallowColors.bgSurface,
+                  body: _buildBody(context),
                 ),
               ),
             );
@@ -441,51 +431,52 @@ class _TabNavigatorState extends State<TabNavigator>
 
   Widget _buildBody(BuildContext context) {
     _visitedTabs.add(_currentIndex);
-    final totalUsd = context.watch<TokenBalanceBloc>().state.maybeMap(
-      loaded: (loaded) => loaded.totalUsdValue,
-      orElse: () => 0.0,
-    );
 
     // Built once per build() and referenced (not reconstructed) inside the
     // per-frame AnimatedBuilder closure below — so sliding the drawer doesn't
     // rebuild the whole drawer or the active tab screen every frame.
-    final drawerPanel = SizedBox(
-      width: _menuWidth,
-      child: AccountMenuDrawer(
-        key: _drawerKey,
-        onClose: _closeDrawer,
-        totalUsdValue: totalUsd,
-        initialShowAccounts: _initialShowAccounts,
+    final drawerPanel = RepaintBoundary(
+      child: SizedBox(
+        width: _menuWidth,
+        child: AccountMenuDrawer(
+          key: _drawerKey,
+          onClose: _closeDrawer,
+          initialShowAccounts: _initialShowAccounts,
+        ),
       ),
     );
 
-    final tabContent = Column(
-      children: [
-        // Persistent header across all tabs
-        const SafeArea(bottom: false, child: SharedHeader()),
-        // Tab content with fade transition. All visited tabs stay in the
-        // tree; only the current one is on stage (painted, ticking, hit-
-        // testable).
-        Expanded(
-          child: FadeTransition(
-            opacity: _fadeAnimation,
-            child: Stack(
-              children: [
-                for (var i = 0; i < _screens.length; i++)
-                  if (_visitedTabs.contains(i))
-                    Offstage(
-                      offstage: i != _currentIndex,
-                      child: TickerMode(
-                        enabled: i == _currentIndex,
-                        child: _screens[i],
+    final tabContent = RepaintBoundary(
+      child: Column(
+        children: [
+          // Persistent header across all tabs
+          const SafeArea(bottom: false, child: SharedHeader()),
+          // Tab content with fade transition. All visited tabs stay in the
+          // tree; only the current one is on stage (painted, ticking, hit-
+          // testable).
+          Expanded(
+            child: FadeTransition(
+              opacity: _fadeAnimation,
+              child: Stack(
+                children: [
+                  for (var i = 0; i < _screens.length; i++)
+                    if (_visitedTabs.contains(i))
+                      Offstage(
+                        offstage: i != _currentIndex,
+                        child: TickerMode(
+                          enabled: i == _currentIndex,
+                          child: _screens[i],
+                        ),
                       ),
-                    ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
+
+    final scrimColor = context.mallowColors.scrim;
 
     return AnimatedBuilder(
       animation: _drawerAnimation,
@@ -508,22 +499,16 @@ class _TabNavigatorState extends State<TabNavigator>
                 children: [
                   tabContent,
 
-                  // Blur overlay when drawer is open
+                  // Scrim overlay when drawer is open (avoids per-frame
+                  // variable-sigma BackdropFilter GPU blur recomputation
+                  // during drawer drag).
                   if (drawerProgress > 0)
                     Positioned.fill(
                       child: GestureDetector(
                         onTap: _closeDrawer,
-                        child: ClipRect(
-                          child: BackdropFilter(
-                            filter: ImageFilter.blur(
-                              sigmaX: 10 * drawerProgress,
-                              sigmaY: 10 * drawerProgress,
-                            ),
-                            child: Container(
-                              color: context.mallowColors.scrim.withValues(
-                                alpha: 0.3 * drawerProgress,
-                              ),
-                            ),
+                        child: ColoredBox(
+                          color: scrimColor.withValues(
+                            alpha: 0.45 * drawerProgress,
                           ),
                         ),
                       ),

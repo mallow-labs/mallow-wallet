@@ -1804,6 +1804,325 @@ void main() {
         );
       }
     });
+    // A marketplace added after this build shipped. The app cannot act on
+    // its listing, and must not mistake it for a Mallow one.
+    group('a listing on a marketplace this build does not know', () {
+      for (final listing in [ListingType.buyNow, ListingType.auction]) {
+        test('$listing: a viewer is told why nothing is offered', () {
+          for (final current in <String?>[other, null]) {
+            final s = resolveArtworkActionState(
+              artwork: artwork(
+                listingType: listing,
+                ownerAddresses: const [owner],
+                lastSource: MarketSource.unrecognized,
+              ),
+              currentAddress: current,
+              sessionAddresses: {?current},
+              creatorLinkedAddresses: const {},
+              permissions: null,
+            );
+            expect(
+              s,
+              isA<ArtworkUnsupportedMarketplaceAction>()
+                  .having((a) => a.owner, 'owner', isFalse)
+                  .having(
+                    (a) => a.message,
+                    'message',
+                    'Listed on a marketplace this version of the app does '
+                        'not support. Update the app to buy it.',
+                  ),
+              reason: 'current=$current',
+            );
+          }
+        });
+        test('$listing: the owner gets no Mallow listing action', () {
+          for (final current in [owner, other]) {
+            final s = resolveArtworkActionState(
+              artwork: artwork(
+                listingType: listing,
+                ownerAddresses: const [owner],
+                lastSource: MarketSource.unrecognized,
+              ),
+              currentAddress: current,
+              sessionAddresses: const {owner, other},
+              creatorLinkedAddresses: const {},
+              permissions: null,
+            );
+            expect(
+              s,
+              isA<ArtworkUnsupportedMarketplaceAction>()
+                  .having((a) => a.owner, 'owner', isTrue)
+                  .having(
+                    (a) => a.message,
+                    'message',
+                    contains('Update the app to manage this listing.'),
+                  ),
+              reason: 'current=$current',
+            );
+          }
+        });
+      }
+      test('a store build that hides commerce does not mention buying', () {
+        expect(
+          unsupportedMarketplaceMessage(owner: false, commerce: false),
+          'Listed on a marketplace this version of the app does not support.',
+        );
+        expect(
+          unsupportedMarketplaceMessage(owner: true, commerce: false),
+          contains('manage this listing'),
+        );
+        debugShowNftCommerceOverride = false;
+        addTearDown(() => debugShowNftCommerceOverride = null);
+        final s = resolveArtworkActionState(
+          artwork: artwork(
+            listingType: ListingType.buyNow,
+            ownerAddresses: const [owner],
+            lastSource: MarketSource.unrecognized,
+          ),
+          currentAddress: other,
+          creatorLinkedAddresses: const {},
+          permissions: null,
+        );
+        expect(
+          s,
+          isA<ArtworkUnsupportedMarketplaceAction>().having(
+            (a) => a.message,
+            'message',
+            isNot(contains('buy')),
+          ),
+        );
+      });
+      test('once unlisted, its owner can list it on Mallow', () {
+        final s = resolveArtworkActionState(
+          artwork: artwork(
+            listingType: ListingType.unlisted,
+            ownerAddresses: const [owner],
+            lastSource: MarketSource.unrecognized,
+          ),
+          currentAddress: owner,
+          sessionAddresses: const {owner},
+          creatorLinkedAddresses: const {},
+          permissions: const ArtworkPermissions(
+            canTransfer: true,
+            canEdit: false,
+            canBurn: false,
+            canList: true,
+          ),
+        );
+        expect(
+          s,
+          isA<ArtworkOwnerUnlistedAction>().having(
+            (a) => a.canList,
+            'canList',
+            isTrue,
+          ),
+        );
+      });
+      test('the wire value unknown and no source stay Mallow listings', () {
+        for (final source in [null, MarketSource.unknown]) {
+          final s = resolveArtworkActionState(
+            artwork: artwork(
+              listingType: ListingType.buyNow,
+              ownerAddresses: const [owner],
+              lastSource: source,
+            ),
+            currentAddress: other,
+            creatorLinkedAddresses: const {},
+            permissions: null,
+          );
+          expect(s, isA<ArtworkBuyAction>(), reason: '$source');
+        }
+      });
+    });
+    test('a Collector Crypt listing is bought through its own quote', () {
+      for (final supply in [SupplyType.oneOfOne, SupplyType.editionPrint]) {
+        final s = resolveArtworkActionState(
+          artwork: artwork(
+            listingType: ListingType.buyNow,
+            supplyType: supply,
+            lastSource: MarketSource.collectorCrypt,
+          ),
+          currentAddress: owner,
+          creatorLinkedAddresses: const {},
+          permissions: null,
+        );
+        expect(s, isA<ArtworkCollectorCryptBuyAction>(), reason: '$supply');
+      }
+      expect(
+        resolveArtworkActionState(
+          artwork: artwork(
+            listingType: ListingType.buyNow,
+            lastSource: MarketSource.collectorCrypt,
+          ),
+          currentAddress: null,
+          creatorLinkedAddresses: const {},
+          permissions: null,
+        ),
+        isA<ArtworkConnectWalletAction>(),
+      );
+    });
+    test('the owner of a Collector Crypt listing can cancel it', () {
+      for (final current in [owner, other]) {
+        final s = resolveArtworkActionState(
+          artwork: artwork(
+            listingType: ListingType.buyNow,
+            ownerAddresses: const [owner],
+            lastSource: MarketSource.collectorCrypt,
+          ),
+          currentAddress: current,
+          sessionAddresses: const {owner, other},
+          creatorLinkedAddresses: const {},
+          permissions: null,
+        );
+        // Either session wallet reaches the cancel; the screen re-points the
+        // signer to the owning one.
+        expect(s, isA<ArtworkCollectorCryptOwnerAction>(), reason: current);
+      }
+    });
+    test('a Collector Crypt auction or non-Solana listing has no action', () {
+      for (final a in [
+        artwork(
+          listingType: ListingType.auction,
+          lastSource: MarketSource.collectorCrypt,
+        ),
+        artwork(
+          listingType: ListingType.buyNow,
+          lastSource: MarketSource.collectorCrypt,
+          chain: 'ethereum',
+        ),
+      ]) {
+        expect(
+          resolveArtworkActionState(
+            artwork: a,
+            currentAddress: owner,
+            creatorLinkedAddresses: const {},
+            permissions: null,
+          ),
+          isA<ArtworkNoAction>(),
+        );
+      }
+    });
+    // A Collector Crypt listing has no Mallow listing account behind it, so
+    // the Mallow buy and listing-management sheets can only fail on it.
+    test('a Collector Crypt listing never gets a Mallow listing action', () {
+      for (final current in <String?>[owner, other, null]) {
+        for (final owners in [
+          const <String>[],
+          const [owner],
+          const [other],
+        ]) {
+          final s = resolveArtworkActionState(
+            artwork: artwork(
+              listingType: ListingType.buyNow,
+              ownerAddresses: owners,
+              lastSource: MarketSource.collectorCrypt,
+            ),
+            currentAddress: current,
+            sessionAddresses: {?current},
+            creatorLinkedAddresses: const {},
+            permissions: null,
+          );
+          final reason = 'current=$current owners=$owners -> $s';
+          expect(s, isNot(isA<ArtworkBuyAction>()), reason: reason);
+          expect(s, isNot(isA<ArtworkBuyEditionAction>()), reason: reason);
+          expect(s, isNot(isA<ArtworkOwnerListedAction>()), reason: reason);
+          expect(s, isNot(isA<ArtworkMagicEdenBuyAction>()), reason: reason);
+        }
+      }
+    });
+    test('a Tensor listing is bought through its own quote', () {
+      for (final supply in [SupplyType.oneOfOne, SupplyType.editionPrint]) {
+        final s = resolveArtworkActionState(
+          artwork: artwork(
+            listingType: ListingType.buyNow,
+            supplyType: supply,
+            lastSource: MarketSource.tensor,
+          ),
+          currentAddress: owner,
+          creatorLinkedAddresses: const {},
+          permissions: null,
+        );
+        expect(s, isA<ArtworkTensorBuyAction>(), reason: '$supply');
+      }
+      expect(
+        resolveArtworkActionState(
+          artwork: artwork(
+            listingType: ListingType.buyNow,
+            lastSource: MarketSource.tensor,
+          ),
+          currentAddress: null,
+          creatorLinkedAddresses: const {},
+          permissions: null,
+        ),
+        isA<ArtworkConnectWalletAction>(),
+      );
+    });
+    test('a Tensor buy keeps its start and end blocks', () {
+      final now = DateTime.utc(2026, 6);
+      final s = resolveArtworkActionState(
+        artwork: artwork(
+          listingType: ListingType.buyNow,
+          lastSource: MarketSource.tensor,
+          buyNowMetadata: BuyNowMetadata(
+            endsAt: now.subtract(const Duration(minutes: 1)),
+          ),
+        ),
+        currentAddress: owner,
+        creatorLinkedAddresses: const {},
+        permissions: null,
+        now: now,
+      );
+      expect(s, isA<ArtworkTensorBuyAction>());
+      expect((s as ArtworkTensorBuyAction).block, ArtworkBuyBlock.ended);
+    });
+    // The indexer names the seller as the owner of an escrowed Tensor listing.
+    test('the seller of a Tensor listing can cancel it', () {
+      for (final current in [owner, other]) {
+        final s = resolveArtworkActionState(
+          artwork: artwork(
+            listingType: ListingType.buyNow,
+            ownerAddresses: const [owner],
+            lastSource: MarketSource.tensor,
+          ),
+          currentAddress: current,
+          sessionAddresses: const {owner, other},
+          creatorLinkedAddresses: const {},
+          permissions: null,
+        );
+        expect(s, isA<ArtworkTensorOwnerAction>(), reason: current);
+      }
+    });
+    test('a Tensor listing never gets a Mallow listing action', () {
+      for (final current in <String?>[owner, other, null]) {
+        for (final owners in [
+          const <String>[],
+          const [owner],
+          const [other],
+        ]) {
+          final s = resolveArtworkActionState(
+            artwork: artwork(
+              listingType: ListingType.buyNow,
+              ownerAddresses: owners,
+              lastSource: MarketSource.tensor,
+            ),
+            currentAddress: current,
+            sessionAddresses: {?current},
+            creatorLinkedAddresses: const {},
+            permissions: null,
+          );
+          final reason = 'current=$current owners=$owners -> $s';
+          expect(s, isNot(isA<ArtworkBuyAction>()), reason: reason);
+          expect(s, isNot(isA<ArtworkBuyEditionAction>()), reason: reason);
+          expect(s, isNot(isA<ArtworkOwnerListedAction>()), reason: reason);
+          expect(s, isNot(isA<ArtworkMagicEdenBuyAction>()), reason: reason);
+          expect(
+            s,
+            isNot(isA<ArtworkUnsupportedMarketplaceAction>()),
+            reason: reason,
+          );
+        }
+      }
+    });
     // External listing management remains unsupported. Magic Eden buy-now
     // viewers use a separate quote purchase path tested above.
     test('an objkt-sourced listing yields no CTA at all', () {
@@ -2769,6 +3088,29 @@ void main() {
       );
       expectImport(s, 'buy');
       expect((s as ArtworkImportWalletAction).watchOnly, isTrue);
+    });
+
+    test('a Tensor buy and its cancel are replaced', () {
+      expectImport(
+        resolve(
+          artwork(
+            listingType: ListingType.buyNow,
+            ownerAddress: other,
+            lastSource: MarketSource.tensor,
+          ),
+        ),
+        'buy',
+      );
+      expectImport(
+        resolve(
+          artwork(
+            listingType: ListingType.buyNow,
+            ownerAddress: tz1,
+            lastSource: MarketSource.tensor,
+          ),
+        ),
+        'manage this listing',
+      );
     });
 
     test('missing vs watch-only only changes the copy flag', () {

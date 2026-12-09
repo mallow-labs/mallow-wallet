@@ -35,10 +35,22 @@ Widget? _buildArtworkActionSheet({
   /// listing" (which otherwise hosts the cancel affordance) is hidden — a
   /// store build with `kShowNftCommerce` off.
   required ValueChanged<ArtworkDetails> onCancelListing,
+
+  /// Cancel of the owner's own Collector Crypt listing, through that
+  /// marketplace's builder.
+  required ValueChanged<ArtworkDetails> onCancelCollectorCryptListing,
+
+  /// Cancel of the owner's own Tensor listing, through that marketplace's
+  /// builder.
+  required ValueChanged<ArtworkDetails> onCancelTensorListing,
   required ValueChanged<ArtworkDetails> onPlaceBid,
 
   /// Warns on the bid and buy sheets, see [ArtworkPermissions.hasCorePermanentDelegate].
   required bool hasCorePermanentDelegate,
+
+  /// Drops the warning from the buy sheets only, see
+  /// [ArtworkPermissions.coreListingDelegateWarningExempt].
+  required bool coreListingDelegateWarningExempt,
   required void Function({bool reclaim}) onCancelAuction,
   required VoidCallback onSettleAuction,
   required VoidCallback onAuctionEnded,
@@ -71,6 +83,12 @@ Widget? _buildArtworkActionSheet({
         style: TextStyle(color: context.mallowColors.textSecondary),
       ),
     ),
+    ArtworkUnsupportedMarketplaceAction(:final message) => ArtworkSheetFrame(
+      child: Text(
+        message,
+        style: TextStyle(color: context.mallowColors.textSecondary),
+      ),
+    ),
     ArtworkConnectWalletAction(:final label, :final subtitle) =>
       ArtworkConnectWalletSheet(label: label, subtitle: subtitle),
     ArtworkImportWalletAction(:final action, :final watchOnly) =>
@@ -85,14 +103,17 @@ Widget? _buildArtworkActionSheet({
         userOwnOffer: userOwnOffer,
         canMakeOffer: canMakeOffer,
         block: block,
-        showPermanentDelegateWarning: hasCorePermanentDelegate,
+        showPermanentDelegateWarning:
+            hasCorePermanentDelegate && !coreListingDelegateWarningExempt,
       ),
     ArtworkOpenSeaBuyAction(:final block) => OpenSeaListingSheet(
       artwork: artwork,
       onBuy: () => onBuy(artwork),
       block: block,
     ),
-    ArtworkMagicEdenBuyAction(:final block) => ArtworkBuySheet(
+    ArtworkMagicEdenBuyAction(:final block) ||
+    ArtworkCollectorCryptBuyAction(:final block) ||
+    ArtworkTensorBuyAction(:final block) => ArtworkBuySheet(
       artwork: artwork,
       onBuy: () => onBuy(artwork),
       onMakeOffer: () {},
@@ -101,7 +122,8 @@ Widget? _buildArtworkActionSheet({
       checkListedBalance: false,
       isLoading: isMarketLoading,
       block: block,
-      showPermanentDelegateWarning: hasCorePermanentDelegate,
+      showPermanentDelegateWarning:
+          hasCorePermanentDelegate && !coreListingDelegateWarningExempt,
     ),
     ArtworkBuyEditionAction(:final block) => ArtworkBuyEditionSheet(
       artwork: artwork,
@@ -138,6 +160,16 @@ Widget? _buildArtworkActionSheet({
       highestOffer: highestOffer,
       editionState: editionLive,
       onAcceptOffer: onAcceptHighestOffer,
+      isLoading: isMarketLoading,
+    ),
+    ArtworkCollectorCryptOwnerAction() => ArtworkCollectorCryptOwnerSheet(
+      artwork: artwork,
+      onCancelListing: () => onCancelCollectorCryptListing(artwork),
+      isLoading: isMarketLoading,
+    ),
+    ArtworkTensorOwnerAction() => ArtworkTensorOwnerSheet(
+      artwork: artwork,
+      onCancelListing: () => onCancelTensorListing(artwork),
       isLoading: isMarketLoading,
     ),
     ArtworkUnlistedViewerAction(:final userOwnOffer, :final canMakeOffer) =>

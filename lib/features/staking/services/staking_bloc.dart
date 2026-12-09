@@ -444,6 +444,17 @@ class StakingBloc extends Bloc<StakingEvent, StakingState> {
   final StakeMutationJournal _journal;
   final TxLandedSlots _landedSlots;
 
+  /// When true (set by `StakeStatusSection` on the Tokens tab), skips the
+  /// compressed SMORES rewards RPC (`getCompressedTokenBalancesByOwner`),
+  /// defers `getEpochInfo` unless the user actually has activating or
+  /// deactivating native stake, and throttles passive reloads to
+  /// [_passiveLoadTtl] while no stake mutations are pending.
+  bool passivePortfolioMode = false;
+
+  static const Duration _passiveLoadTtl = Duration(seconds: 60);
+  DateTime? _lastLoadedAt;
+  String? _lastLoadedAddress;
+
   late final StreamSubscription<void> _journalSub;
 
   bool get _formEditable => state.flow is TxFlowIdle;
@@ -458,13 +469,68 @@ class StakingBloc extends Bloc<StakingEvent, StakingState> {
     StakingLoadData event,
     Emitter<StakingState> emit,
   ) async {
-    emit(state.copyWith(isLoading: true, loadError: null));
     // Always re-read the active signer's address so a reload after a source
     // wallet switch (the "Your wallet · Switch" line) picks up the new wallet.
     final address = await Result.guard(_walletManager.getAddress);
-    if (address case ResultSuccess(:final value)) {
-      emit(state.copyWith(myAddress: value));
+    final resolvedAddress = switch (address) {
+      ResultSuccess(:final value) => value,
+      ResultFailure() => null,
+    };
+
+    if (passivePortfolioMode &&
+        resolvedAddress != null &&
+        resolvedAddress == _lastLoadedAddress &&
+        state.data != null &&
+        !_journal.hasPending(resolvedAddress) &&
+        _lastLoadedAt != null &&
+        DateTime.now().difference(_lastLoadedAt!) < _passiveLoadTtl) {
+      return;
     }
+
+    emit(
+      state.copyWith(
+        isLoading: true,
+        loadError: null,
+        myAddress: resolvedAddress ?? state.myAddress,
+      ),
+    );
+
+    if (passivePortfolioMode) {
+      // Passive portfolio cards never display SMORES rewards and only need
+      // epoch progress when native stake is actively transitioning.
+      final dataResult = await Result.guard(_repository.getStakingData);
+      switch (dataResult) {
+        case ResultSuccess(:final value):
+          final override = await _reconciledOverride(
+            value.userData.nativeStake,
+          );
+          final effective = override ?? value.userData.nativeStake;
+          final needsEpoch =
+              effective.activatingLamports > 0 ||
+              effective.deactivatingLamports > 0;
+          EpochProgress? epoch = state.epochProgress;
+          if (needsEpoch) {
+            final epochResult = await Result.guard(_txBuilder.getEpochProgress);
+            if (epochResult case ResultSuccess(:final value)) {
+              epoch = value;
+            }
+          }
+          _lastLoadedAt = DateTime.now();
+          _lastLoadedAddress = resolvedAddress;
+          emit(
+            state.copyWith(
+              data: value,
+              isLoading: false,
+              epochProgress: epoch,
+              nativeStakeOverride: override,
+            ),
+          );
+        case ResultFailure(:final error):
+          emit(state.copyWith(isLoading: false, loadError: error));
+      }
+      return;
+    }
+
     // Fetch the staking payload, the epoch snapshot and the claimable-rewards
     // balance concurrently. The two on-chain reads are best-effort — their
     // failure must not block the staking data, so on failure we keep whatever
@@ -489,6 +555,8 @@ class StakingBloc extends Bloc<StakingEvent, StakingState> {
     switch (dataResult) {
       case ResultSuccess(:final value):
         final override = await _reconciledOverride(value.userData.nativeStake);
+        _lastLoadedAt = DateTime.now();
+        _lastLoadedAddress = resolvedAddress;
         emit(
           state.copyWith(
             data: value,

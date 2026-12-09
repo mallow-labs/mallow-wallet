@@ -14,7 +14,7 @@ class _BottomSection extends StatelessWidget {
         MenuRow(
           icon: 'assets/icons/star.svg',
           label: 'Review',
-          onTap: _requestReview,
+          onTap: () => _openReviewPage(context),
         ),
         const SizedBox(height: 20),
         Divider(height: 1, color: context.mallowColors.dividerLight),
@@ -54,13 +54,17 @@ class _BottomSection extends StatelessWidget {
     );
   }
 
-  /// Native in-app rating dialog (SKStoreReviewController / Play In-App
-  /// Review). Both OSes rate-limit it, so a tap may silently no-op.
-  Future<void> _requestReview() async {
-    final inAppReview = InAppReview.instance;
-    if (await inAppReview.isAvailable()) {
-      await inAppReview.requestReview();
-    }
+  /// Opens the store's review page. Not the native rating prompt: the OS
+  /// rations that and declines without saying so, which on iOS left this row
+  /// doing nothing. See [AppReviewService].
+  Future<void> _openReviewPage(BuildContext context) async {
+    final opened = await sl<AppReviewService>().openReviewPage();
+    if (opened || !context.mounted) return;
+    AppSnackBar.show(
+      context,
+      "Couldn't open the store",
+      type: AppSnackBarType.error,
+    );
   }
 
   Future<void> _launchUrl(String url) async {

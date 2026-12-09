@@ -74,7 +74,20 @@ class TokenRepository {
   /// short: balances must reflect transfers promptly. Token *metadata* (names,
   /// logos, market info) lives in the long-lived Jupiter caches instead — don't
   /// lengthen this to cut requests; cache the metadata, not the balances.
-  static const _staleTtl = Duration(seconds: 30);
+  static const staleTtl = Duration(seconds: 30);
+
+  /// In-memory last-fetch timestamps per wallet address, for wallets whose
+  /// last fetch found nothing. Empty wallets store zero rows in
+  /// `cached_balances`, so the DB table alone returns `null` for their cache
+  /// timestamp and would treat every empty wallet as permanently stale.
+  /// Keeping the last fetch time here lets empty wallets honor [staleTtl] too.
+  ///
+  /// A wallet with balances is not kept here: its rows carry the time. That
+  /// matters because removing a wallet deletes its rows directly in the
+  /// database. A stamp held here would outlive them, and a wallet removed and
+  /// added back within [staleTtl] would read as freshly fetched with nothing
+  /// in it: an empty portfolio and no fetch scheduled.
+  final Map<String, DateTime> _lastFetchedAt = {};
 
   /// Retention for pruning old entries.
   static const _pruneRetention = Duration(hours: 24);
@@ -440,18 +453,30 @@ class TokenRepository {
     // Clear old balances for this wallet and insert new ones
     await _database.deleteBalances(walletAddress);
     await _database.upsertBalances(companions);
+    if (companions.isEmpty) {
+      _lastFetchedAt[walletAddress] = DateTime.now();
+    } else {
+      _lastFetchedAt.remove(walletAddress);
+    }
   }
 
   /// Get the timestamp of the last cache update for a wallet.
-  Future<DateTime?> getCacheTimestamp(String walletAddress) {
-    return _database.getBalancesCacheTime(walletAddress);
+  ///
+  /// Considers both the persisted DB rows and the in-memory [_lastFetchedAt]
+  /// map so wallets with zero tokens still report when they were last checked.
+  Future<DateTime?> getCacheTimestamp(String walletAddress) async {
+    final dbTime = await _database.getBalancesCacheTime(walletAddress);
+    final memTime = _lastFetchedAt[walletAddress];
+    if (dbTime == null) return memTime;
+    if (memTime == null) return dbTime;
+    return memTime.isAfter(dbTime) ? memTime : dbTime;
   }
 
   /// Check if the cache is stale (older than staleness threshold).
   Future<bool> isCacheStale(String walletAddress) async {
     return CacheFreshness.isStale(
       await getCacheTimestamp(walletAddress),
-      _staleTtl,
+      staleTtl,
     );
   }
 
@@ -683,6 +708,7 @@ class TokenRepository {
     // A surviving guard would re-apply a confirmed balance onto the fetch that
     // repopulates the cleared cache.
     _confirmedGuards.remove(walletAddress);
+    _lastFetchedAt.remove(walletAddress);
     return _database.deleteBalances(walletAddress);
   }
 

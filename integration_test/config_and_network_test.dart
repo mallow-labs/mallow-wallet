@@ -456,13 +456,16 @@ void main() {
     await waitForHome(tester);
 
     // Slow, NOT broken: no `status`, so the mock still answers this request
-    // from the `default` fixture — just 6 s late. (Stating a status here is
-    // what turns the case into a duplicate of NET-005; `fault` used to do
-    // that by itself, which is why the parameter now defaults to null.)
+    // from the `default` fixture — just late. (Stating a status here is what
+    // turns the case into a duplicate of NET-005; `fault` used to do that by
+    // itself, which is why the parameter now defaults to null.)
     //
-    // 6 s is long enough that the skeleton cannot fall between two pumps, and
-    // short enough not to matter against the job budget.
-    await MockControl.fault(path: r'/v2/session', delayMs: 6000);
+    // Held until the case clears it, not delayed by a fixed time. The shell —
+    // and so the login — starts underneath the lock screen, so the clock on
+    // a delay runs while the PIN is being entered; on a slow emulator a 6 s
+    // delay ran out before the lock screen went, and the skeleton came and
+    // went unseen.
+    await MockControl.fault(path: r'/v2/session', hold: true);
     await restartApp(tester, wipe: false);
     await unlockApp(tester);
 
@@ -477,7 +480,7 @@ void main() {
       reason: 'slow is not failed',
     );
 
-    // Nothing hangs indefinitely: content arrives once the delay expires.
+    // Nothing hangs indefinitely: content arrives once the login answers.
     await MockControl.clearFaults();
     await waitForHome(tester);
   });

@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -199,95 +198,88 @@ class _SocialSignInMenuState extends State<SocialSignInMenu> {
       // Block back/drag dismissal while a sign-in is in flight so the sheet
       // stays put through the browser round-trip.
       canPop: !busy,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
-        child: Container(
-          decoration: BoxDecoration(
-            color: context.mallowColors.bgSurface,
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(MallowTheme.popupRadius),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: context.mallowColors.shadow.withValues(alpha: 0.16),
-                blurRadius: 24,
-                offset: const Offset(0, 4),
-              ),
-            ],
+      child: Container(
+        decoration: BoxDecoration(
+          color: context.mallowColors.bgSurface,
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(MallowTheme.popupRadius),
           ),
-          child: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SheetDragHandle(bottomSpacing: 20),
-                  Align(alignment: Alignment.centerLeft, child: widget.title),
-                  const SizedBox(height: 24),
-                  // Apple leads on iOS (platform-native expectation); Google
-                  // leads everywhere else.
-                  ...(defaultTargetPlatform == TargetPlatform.iOS
-                      ? [
-                          _appleButton(busy),
-                          const SizedBox(height: 12),
-                          _googleButton(busy),
-                        ]
-                      : [
-                          _googleButton(busy),
-                          const SizedBox(height: 12),
-                          _appleButton(busy),
-                        ]),
-                  const SizedBox(height: 16),
-                  // Divider with "or"
-                  Row(
+          boxShadow: [
+            BoxShadow(
+              color: context.mallowColors.shadow.withValues(alpha: 0.16),
+              blurRadius: 24,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SheetDragHandle(bottomSpacing: 20),
+                Align(alignment: Alignment.centerLeft, child: widget.title),
+                const SizedBox(height: 24),
+                // Apple leads on iOS (platform-native expectation); Google
+                // leads everywhere else.
+                ...(defaultTargetPlatform == TargetPlatform.iOS
+                    ? [
+                        _appleButton(busy),
+                        const SizedBox(height: 12),
+                        _googleButton(busy),
+                      ]
+                    : [
+                        _googleButton(busy),
+                        const SizedBox(height: 12),
+                        _appleButton(busy),
+                      ]),
+                const SizedBox(height: 16),
+                // Divider with "or"
+                Row(
+                  children: [
+                    Expanded(
+                      child: Divider(color: context.mallowColors.dividerLight),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Text('or', style: MallowTheme.editorialSubhead),
+                    ),
+                    Expanded(
+                      child: Divider(color: context.mallowColors.dividerLight),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ...widget.otherOptions(busy),
+                const SizedBox(height: 20),
+                // Terms
+                RichText(
+                  textAlign: TextAlign.center,
+                  text: TextSpan(
+                    style: MallowTheme.uiMeta.copyWith(
+                      color: context.mallowColors.textSecondary,
+                    ),
                     children: [
-                      Expanded(
-                        child: Divider(
-                          color: context.mallowColors.dividerLight,
-                        ),
+                      const TextSpan(
+                        text: "By continuing, you agree to mallow's ",
                       ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: Text('or', style: MallowTheme.editorialSubhead),
+                      TextSpan(
+                        text: 'Terms of Service',
+                        style: TextStyle(color: context.mallowColors.accent),
+                        recognizer: _termsRecognizer,
                       ),
-                      Expanded(
-                        child: Divider(
-                          color: context.mallowColors.dividerLight,
-                        ),
+                      const TextSpan(text: ' & '),
+                      TextSpan(
+                        text: 'Privacy Policy',
+                        style: TextStyle(color: context.mallowColors.accent),
+                        recognizer: _privacyRecognizer,
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  ...widget.otherOptions(busy),
-                  const SizedBox(height: 20),
-                  // Terms
-                  RichText(
-                    textAlign: TextAlign.center,
-                    text: TextSpan(
-                      style: MallowTheme.uiMeta.copyWith(
-                        color: context.mallowColors.textSecondary,
-                      ),
-                      children: [
-                        const TextSpan(
-                          text: "By continuing, you agree to mallow's ",
-                        ),
-                        TextSpan(
-                          text: 'Terms of Service',
-                          style: TextStyle(color: context.mallowColors.accent),
-                          recognizer: _termsRecognizer,
-                        ),
-                        const TextSpan(text: ' & '),
-                        TextSpan(
-                          text: 'Privacy Policy',
-                          style: TextStyle(color: context.mallowColors.accent),
-                          recognizer: _privacyRecognizer,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                ],
-              ),
+                ),
+                const SizedBox(height: 32),
+              ],
             ),
           ),
         ),

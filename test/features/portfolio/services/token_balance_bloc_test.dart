@@ -254,17 +254,55 @@ void main() {
     });
 
     group('Load event - with cache', () {
-      final cacheTime = DateTime.now().subtract(const Duration(seconds: 10));
+      final staleCacheTime = DateTime.now().subtract(
+        const Duration(seconds: 60),
+      );
+      final freshCacheTime = DateTime.now().subtract(
+        const Duration(seconds: 10),
+      );
 
       blocTest<TokenBalanceBloc, TokenBalanceState>(
-        'emits cached data immediately, then fresh data',
+        'emits cached data without hitting the network when cache is fresh',
         setUp: () {
           when(
             mockRepository.getCachedBalances(testWalletAddress),
           ).thenAnswer((_) async => testTokens);
           when(
             mockRepository.getCacheTimestamp(testWalletAddress),
-          ).thenAnswer((_) async => cacheTime);
+          ).thenAnswer((_) async => freshCacheTime);
+          when(
+            mockRepository.calculateTotalValue(testTokens),
+          ).thenReturn(250.0);
+        },
+        build: () => TokenBalanceBloc(
+          mockRepository,
+          mockWalletManager,
+          mockAggregator,
+          mockEthTokens,
+          mockTezTokens,
+          mockNetworks,
+        ),
+        act: (bloc) => bloc.add(const TokenBalanceEvent.load()),
+        expect: () => [
+          isA<TokenBalanceLoaded>()
+              .having((s) => s.tokens, 'tokens', testTokens)
+              .having((s) => s.isRefreshing, 'isRefreshing', false)
+              .having((s) => s.lastUpdated, 'lastUpdated', freshCacheTime),
+        ],
+        verify: (_) {
+          verifyNever(mockRepository.getTokenBalances(any));
+        },
+      );
+
+      blocTest<TokenBalanceBloc, TokenBalanceState>(
+        'emits cached data immediately, then fresh data when cache is stale',
+        setUp: () {
+          when(
+            mockRepository.getCachedBalances(testWalletAddress),
+          ).thenAnswer((_) async => testTokens);
+          when(
+            mockRepository.getCacheTimestamp(testWalletAddress),
+          ).thenAnswer((_) async => staleCacheTime);
           when(
             mockRepository.getTokenBalances(testWalletAddress),
           ).thenAnswer((_) async => testTokens);
@@ -286,7 +324,7 @@ void main() {
           isA<TokenBalanceLoaded>()
               .having((s) => s.tokens, 'tokens', testTokens)
               .having((s) => s.isRefreshing, 'isRefreshing', true)
-              .having((s) => s.lastUpdated, 'lastUpdated', cacheTime),
+              .having((s) => s.lastUpdated, 'lastUpdated', staleCacheTime),
           // Then: fresh data with isRefreshing=false
           isA<TokenBalanceLoaded>()
               .having((s) => s.tokens, 'tokens', testTokens)
@@ -303,7 +341,7 @@ void main() {
           ).thenAnswer((_) async => testTokens);
           when(
             mockRepository.getCacheTimestamp(testWalletAddress),
-          ).thenAnswer((_) async => cacheTime);
+          ).thenAnswer((_) async => staleCacheTime);
           when(
             mockRepository.calculateTotalValue(testTokens),
           ).thenReturn(250.0);
@@ -403,6 +441,68 @@ void main() {
           // Then: same data with isRefreshing=false (error handled gracefully)
           isA<TokenBalanceLoaded>()
               .having((s) => s.tokens, 'tokens', testTokens)
+              .having((s) => s.isRefreshing, 'isRefreshing', false),
+        ],
+      );
+    });
+
+    // A pull-to-refresh is running when another load arrives (a network
+    // toggle, a wallet-change echo). The load supersedes the refresh, whose
+    // result is then dropped. With the cache stamped fresh, the load used to
+    // settle on the cached rows, so the refreshed ones never reached the
+    // screen.
+    group('a load that supersedes a running refresh', () {
+      const refreshed = [
+        TokenBalance(
+          mint: 'So11111111111111111111111111111111111111112',
+          symbol: 'SOL',
+          name: 'Wrapped SOL',
+          decimals: 9,
+          rawBalance: 3000000000,
+          uiBalance: 3.0,
+          pricePerToken: 200.0,
+          totalUsdValue: 600.0,
+        ),
+      ];
+      late Completer<List<TokenBalance>> network;
+
+      blocTest<TokenBalanceBloc, TokenBalanceState>(
+        'waits for the fetch and ends on its rows, not on the cached ones',
+        setUp: () {
+          network = Completer<List<TokenBalance>>();
+          when(
+            mockRepository.getCachedBalances(testWalletAddress),
+          ).thenAnswer((_) async => testTokens);
+          when(mockRepository.getCacheTimestamp(testWalletAddress)).thenAnswer(
+            (_) async => DateTime.now().subtract(const Duration(seconds: 5)),
+          );
+          when(
+            mockRepository.getTokenBalances(testWalletAddress),
+          ).thenAnswer((_) => network.future);
+          when(mockRepository.calculateTotalValue(any)).thenReturn(250.0);
+        },
+        build: () => TokenBalanceBloc(
+          mockRepository,
+          mockWalletManager,
+          mockAggregator,
+          mockEthTokens,
+          mockTezTokens,
+          mockNetworks,
+        ),
+        act: (bloc) async {
+          bloc.add(const TokenBalanceEvent.refresh());
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          bloc.add(const TokenBalanceEvent.load());
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          network.complete(refreshed);
+        },
+        wait: const Duration(milliseconds: 50),
+        expect: () => [
+          isA<TokenBalanceLoaded>()
+              .having((s) => s.tokens, 'tokens', testTokens)
+              .having((s) => s.isRefreshing, 'isRefreshing', true),
+          isA<TokenBalanceLoaded>()
+              .having((s) => s.tokens, 'tokens', refreshed)
               .having((s) => s.isRefreshing, 'isRefreshing', false),
         ],
       );
@@ -884,6 +984,69 @@ void main() {
         ],
         verify: (_) {
           verify(mockTezTokens.getTokenBalances(tezAddress)).called(1);
+        },
+      );
+
+      // The invalidation asks for an authoritative refetch through a flag the
+      // next load takes. A load that was already running when the signal
+      // came, and that the signalled load then supersedes, must not be the
+      // one to take it: it returns without fetching, and the load that does
+      // run would find the optimistic cache fresh and never ask the network.
+      blocTest<TokenBalanceBloc, TokenBalanceState>(
+        'the forced refetch survives a load that was already running when '
+        'the signal arrived',
+        setUp: () {
+          when(mockAggregator.sessionTezosAddresses()).thenReturn(const []);
+          when(
+            mockWalletManager.getAddress(chain: Chain.tezos),
+          ).thenAnswer((_) async => '');
+          when(
+            mockRepository.getCachedBalances(testWalletAddress),
+          ).thenAnswer((_) async => testTokens);
+          when(mockRepository.getCacheTimestamp(testWalletAddress)).thenAnswer(
+            (_) async => DateTime.now().subtract(const Duration(seconds: 5)),
+          );
+          // Call 1 is the load already running: held. Call 2 is the signal's
+          // own scope check. Call 3 is the signalled load: it lets the first
+          // load go on ahead of it.
+          final firstLoad = Completer<String>();
+          var calls = 0;
+          when(mockWalletManager.getAddress()).thenAnswer((_) {
+            calls++;
+            if (calls == 1) return firstLoad.future;
+            if (calls == 3) {
+              firstLoad.complete(testWalletAddress);
+              return Future.delayed(
+                const Duration(milliseconds: 5),
+                () => testWalletAddress,
+              );
+            }
+            return Future.value(testWalletAddress);
+          });
+        },
+        build: () => TokenBalanceBloc(
+          mockRepository,
+          mockWalletManager,
+          mockAggregator,
+          mockEthTokens,
+          mockTezTokens,
+          mockNetworks,
+        ),
+        act: (bloc) {
+          bloc.add(const TokenBalanceEvent.load());
+          invalidations.add(testWalletAddress);
+        },
+        wait: const Duration(milliseconds: 100),
+        verify: (bloc) {
+          verify(mockRepository.getTokenBalances(testWalletAddress)).called(1);
+          expect(
+            bloc.state,
+            isA<TokenBalanceLoaded>().having(
+              (s) => s.isRefreshing,
+              'isRefreshing',
+              false,
+            ),
+          );
         },
       );
 

@@ -73,6 +73,9 @@ class MallowSceneDelegate: FlutterSceneDelegate {
     let securityRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "SecurityChannel")!
     SecurityChannel.register(with: securityRegistrar)
 
+    let attestationRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "AttestationChannel")!
+    AttestationChannel.register(with: attestationRegistrar)
+
     let timezoneRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "TimezoneChannel")!
     TimezoneChannel.register(with: timezoneRegistrar)
 
@@ -81,6 +84,7 @@ class MallowSceneDelegate: FlutterSceneDelegate {
 
     let browserAppearanceRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "BrowserAppearanceChannel")!
     BrowserAppearanceChannel.register(with: browserAppearanceRegistrar)
+
   }
 
   override func applicationWillResignActive(_ application: UIApplication) {

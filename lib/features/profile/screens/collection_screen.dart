@@ -31,7 +31,6 @@ import '../../../shared/utils/token_standard_label.dart';
 import '../../../shared/widgets/animated_tab_content.dart';
 import '../../../shared/widgets/app_snack_bar.dart';
 import '../../../shared/widgets/expandable_text.dart';
-import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/mallow_artwork_media.dart';
 import '../../../shared/widgets/mallow_network_image.dart';
 import '../../../shared/widgets/mallow_pill_chip.dart';
@@ -66,6 +65,7 @@ import '../../moderation/services/moderation_filter.dart';
 import '../../portfolio/services/portfolio_bloc.dart';
 import '../../portfolio/widgets/all_art_detail.dart';
 import '../../portfolio/widgets/all_art_masonry.dart';
+import '../../portfolio/widgets/all_art_skeleton.dart';
 import '../../portfolio/widgets/sort_bottom_sheet.dart';
 import '../../curations/data/curation_repository.dart';
 import '../../search/services/recently_viewed_recorder.dart';
@@ -137,7 +137,9 @@ class _CollectionScreenState extends State<CollectionScreen> {
   static const double _topFadeRange = 20;
   final ScrollController _scrollController = ScrollController();
   final GlobalKey _pinHeaderBoxKey = GlobalKey();
-  double _topContentOpacity = 1;
+  final ValueNotifier<double> _topContentOpacity = ValueNotifier<double>(1);
+  late final Animation<double> _topContentOpacityAnimation =
+      Animation.fromValueListenable(_topContentOpacity);
 
   /// Pagination is driven by a generic [PaginationBloc]. The collection
   /// endpoint has no `hasMore` flag, so we infer end-of-feed from an empty
@@ -235,6 +237,7 @@ class _CollectionScreenState extends State<CollectionScreen> {
 
     _paginationListener = PaginationScrollListener(
       controller: _scrollController,
+      viewportTriggerRatio: PaginationScrollListener.artworkTriggerRatio,
       onLoadMore: () => _bloc.add(const PaginationLoadMoreRequested()),
       canLoadMore: () {
         final s = _bloc.state;
@@ -327,6 +330,7 @@ class _CollectionScreenState extends State<CollectionScreen> {
     _hiddenSignalSub?.cancel();
     _paginationListener.detach();
     _scrollController.dispose();
+    _topContentOpacity.dispose();
     _bloc.close();
     super.dispose();
   }
@@ -344,10 +348,10 @@ class _CollectionScreenState extends State<CollectionScreen> {
     if (ro is! RenderBox || !ro.attached) return;
     final dy = ro.localToGlobal(Offset.zero).dy;
     // Pins below the [PinnedTopBar] that fades in with the floating overlay.
-    final pinTop = MediaQuery.of(context).padding.top + PinnedTopBar.rowHeight;
+    final pinTop = MediaQuery.paddingOf(context).top + PinnedTopBar.rowHeight;
     final fade = ((dy - pinTop) / _topFadeRange).clamp(0.0, 1.0);
-    if ((fade - _topContentOpacity).abs() > 0.005) {
-      setState(() => _topContentOpacity = fade);
+    if ((fade - _topContentOpacity.value).abs() > 0.005) {
+      _topContentOpacity.value = fade;
     }
   }
 
@@ -500,11 +504,21 @@ class _CollectionScreenState extends State<CollectionScreen> {
     setState(() => _sort = sort);
   }
 
+  List<PortfolioArtwork>? _sortedSource;
+  PortfolioSortOption? _sortedBy;
+  List<PortfolioArtwork> _sortedCache = const [];
+
   /// Sort is applied as a derived view of the bloc's items so loadMore can
-  /// keep appending without us having to merge sorted slices.
+  /// keep appending without us having to merge sorted slices. Memoized by
+  /// list identity + sort option so rebuilds don't re-clone and re-sort.
   List<PortfolioArtwork> _sorted(List<PortfolioArtwork> items) {
     if (_sort != PortfolioSortOption.name) return items;
-    return List<PortfolioArtwork>.of(items)
+    if (identical(_sortedSource, items) && _sortedBy == _sort) {
+      return _sortedCache;
+    }
+    _sortedSource = items;
+    _sortedBy = _sort;
+    return _sortedCache = List<PortfolioArtwork>.of(items)
       ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
   }
 
@@ -906,101 +920,81 @@ class _CollectionScreenState extends State<CollectionScreen> {
                 controller: _scrollController,
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
-                  SliverOpacity(
-                    opacity: _topContentOpacity,
-                    sliver: ProfileBanner(
-                      // Prefer the collection's own banner once detail loads;
-                      // fall back to the thumbnail the caller seeded the group
-                      // with so the header isn't blank during the detail fetch.
-                      bannerUrl:
-                          _collection?.bannerUrl ?? widget.group.thumbnailUrl,
-                      onBack: () => Navigator.of(context).pop(),
-                    ),
-                  ),
-                  SliverOpacity(
-                    opacity: _topContentOpacity,
-                    sliver: _CollectionHeader(
-                      title: widget.group.name,
-                      subtitle: _buildSubtitleWidget(context),
-                      // Header avatar is the collection's identity image — the
-                      // creator's handle already lives in the subtitle, so the
-                      // image slot mirrors the on-chain collection art.
-                      avatarUrl:
-                          _collection?.imageUrl ?? widget.group.thumbnailUrl,
-                      isVerified: _profile?.isVerified ?? false,
-                      onMenuTap: _showOptionsSheet,
-                      isAdmin: _profile?.roles.contains('admin') ?? false,
-                    ),
-                  ),
-                  SliverOpacity(
-                    opacity: _topContentOpacity,
-                    sliver: const SliverToBoxAdapter(
-                      child: SizedBox(height: 16),
-                    ),
-                  ),
-                  if (_youOwnArtworks != null &&
-                      _youOwnArtworks!.isNotEmpty) ...[
-                    SliverOpacity(
-                      opacity: _topContentOpacity,
-                      sliver: ProfileYouOwnBanner(
-                        count: _youOwnTotal,
-                        thumbnailUrls: _youOwnArtworks!
-                            .take(4)
-                            .map((a) => a.imageUrl)
-                            .where((u) => u.isNotEmpty)
-                            .toList(),
-                        onTap: _openYouOwnView,
-                      ),
-                    ),
-                    SliverOpacity(
-                      opacity: _topContentOpacity,
-                      sliver: const SliverToBoxAdapter(
-                        child: SizedBox(height: MallowTheme.spacing20),
-                      ),
-                    ),
-                  ],
-                  SliverOpacity(
-                    opacity: _topContentOpacity,
-                    sliver: _CollectionSections(
-                      collection: _collection,
-                      creatorHandle: _profile?.handle,
-                      fallbackMint: widget.group.id,
-                      // `CollectionFullRender` omits the wire's `chain`, so
-                      // the floor row reads it off a loaded artwork instead.
-                      chain: state.items.isEmpty
-                          ? null
-                          : state.items.first.chain,
-                    ),
-                  ),
-                  SliverOpacity(
-                    opacity: _topContentOpacity,
-                    sliver: const SliverToBoxAdapter(
-                      child: SizedBox(height: 24),
-                    ),
-                  ),
-
-                  // In-flow sort/display row. The floating overlay (in the parent
-                  // Stack) takes over with a safe-area inset as this bar
-                  // approaches the notch — see [_CollectionSortBar] and the
-                  // cross-fade logic in [_onScroll].
-                  SliverOpacity(
-                    opacity: _topContentOpacity,
-                    sliver: SliverToBoxAdapter(
-                      child: _CollectionSortBar(
-                        key: _pinHeaderBoxKey,
-                        sortLabel: _sortLabel,
-                        activeSort: _sort,
-                        viewModeIconAsset: _viewModeIcon,
-                        onSort: _applySort,
-                        onCycleViewMode: _cycleViewMode,
-                      ),
+                  SliverFadeTransition(
+                    opacity: _topContentOpacityAnimation,
+                    sliver: SliverMainAxisGroup(
+                      slivers: [
+                        ProfileBanner(
+                          // Prefer the collection's own banner once detail loads;
+                          // fall back to the thumbnail the caller seeded the group
+                          // with so the header isn't blank during the detail fetch.
+                          bannerUrl:
+                              _collection?.bannerUrl ??
+                              widget.group.thumbnailUrl,
+                          onBack: () => Navigator.of(context).pop(),
+                        ),
+                        _CollectionHeader(
+                          title: widget.group.name,
+                          subtitle: _buildSubtitleWidget(context),
+                          // Header avatar is the collection's identity image — the
+                          // creator's handle already lives in the subtitle, so the
+                          // image slot mirrors the on-chain collection art.
+                          avatarUrl:
+                              _collection?.imageUrl ??
+                              widget.group.thumbnailUrl,
+                          isVerified: _profile?.isVerified ?? false,
+                          onMenuTap: _showOptionsSheet,
+                          isAdmin: _profile?.roles.contains('admin') ?? false,
+                        ),
+                        const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                        if (_youOwnArtworks != null &&
+                            _youOwnArtworks!.isNotEmpty) ...[
+                          ProfileYouOwnBanner(
+                            count: _youOwnTotal,
+                            thumbnailUrls: _youOwnArtworks!
+                                .take(4)
+                                .map((a) => a.imageUrl)
+                                .where((u) => u.isNotEmpty)
+                                .toList(),
+                            onTap: _openYouOwnView,
+                          ),
+                          const SliverToBoxAdapter(
+                            child: SizedBox(height: MallowTheme.spacing20),
+                          ),
+                        ],
+                        _CollectionSections(
+                          collection: _collection,
+                          creatorHandle: _profile?.handle,
+                          fallbackMint: widget.group.id,
+                          // `CollectionFullRender` omits the wire's `chain`, so
+                          // the floor row reads it off a loaded artwork instead.
+                          chain: state.items.isEmpty
+                              ? null
+                              : state.items.first.chain,
+                        ),
+                        const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                        // In-flow sort/display row. The floating overlay (in the parent
+                        // Stack) takes over with a safe-area inset as this bar
+                        // approaches the notch — see [_CollectionSortBar] and the
+                        // cross-fade logic in [_onScroll].
+                        SliverToBoxAdapter(
+                          child: _CollectionSortBar(
+                            key: _pinHeaderBoxKey,
+                            sortLabel: _sortLabel,
+                            activeSort: _sort,
+                            viewModeIconAsset: _viewModeIcon,
+                            onSort: _applySort,
+                            onCycleViewMode: _cycleViewMode,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
 
                   ..._buildArtworkSlivers(colors, state),
                   SliverToBoxAdapter(
                     child: SizedBox(
-                      height: MediaQuery.of(context).padding.bottom + 120,
+                      height: MediaQuery.paddingOf(context).bottom + 120,
                     ),
                   ),
                 ],
@@ -1008,34 +1002,38 @@ class _CollectionScreenState extends State<CollectionScreen> {
             ),
 
             // Floating top bar + sort/display bar that fades in as the
-            // in-flow bar reaches the top bar's bottom edge. Slides 20px into place
-            // during the fade so contents stay aligned during the cross-fade.
+            // in-flow bar reaches the top bar's bottom edge. Driven by
+            // ValueListenableBuilder so scrolling never rebuilds the grid.
             Positioned(
-              top: _topFadeRange * _topContentOpacity,
+              top: 0,
               left: 0,
               right: 0,
-              child: IgnorePointer(
-                ignoring: _topContentOpacity > 0.5,
-                child: Opacity(
-                  opacity: 1 - _topContentOpacity,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      PinnedTopBar(
-                        topInset: safeAreaTop,
-                        title: widget.group.name,
-                        onBack: () => Navigator.of(context).pop(),
-                        onMenuTap: _showOptionsSheet,
-                      ),
-                      _CollectionSortBar(
-                        sortLabel: _sortLabel,
-                        activeSort: _sort,
-                        viewModeIconAsset: _viewModeIcon,
-                        onSort: _applySort,
-                        onCycleViewMode: _cycleViewMode,
-                      ),
-                    ],
+              child: ValueListenableBuilder<double>(
+                valueListenable: _topContentOpacity,
+                builder: (context, opacity, child) => Transform.translate(
+                  offset: Offset(0, _topFadeRange * opacity),
+                  child: IgnorePointer(
+                    ignoring: opacity > 0.5,
+                    child: Opacity(opacity: 1 - opacity, child: child),
                   ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    PinnedTopBar(
+                      topInset: safeAreaTop,
+                      title: widget.group.name,
+                      onBack: () => Navigator.of(context).pop(),
+                      onMenuTap: _showOptionsSheet,
+                    ),
+                    _CollectionSortBar(
+                      sortLabel: _sortLabel,
+                      activeSort: _sort,
+                      viewModeIconAsset: _viewModeIcon,
+                      onSort: _applySort,
+                      onCycleViewMode: _cycleViewMode,
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -1049,20 +1047,15 @@ class _CollectionScreenState extends State<CollectionScreen> {
     MallowColors colors,
     PaginationState<PortfolioArtwork> state,
   ) {
-    final isLoading =
-        state is PaginationInitial<PortfolioArtwork> ||
-        state is PaginationLoading<PortfolioArtwork>;
-    final loaded = state is PaginationLoaded<PortfolioArtwork> ? state : null;
-    final isLoadingMore = loaded?.isLoadingMore ?? false;
+    final isLoading = switch (state) {
+      PaginationInitial() || PaginationLoading() => true,
+      PaginationLoaded(:final isLoadingMore) => isLoadingMore,
+      _ => false,
+    };
     final artworks = _sorted(state.items);
 
     return [
-      if (isLoading)
-        SliverFillRemaining(
-          hasScrollBody: false,
-          child: Center(child: MallowLoader(color: colors.textPrimary)),
-        )
-      else if (artworks.isEmpty)
+      if (artworks.isEmpty && !isLoading)
         SliverFillRemaining(
           hasScrollBody: false,
           child: Center(
@@ -1079,6 +1072,7 @@ class _CollectionScreenState extends State<CollectionScreen> {
             if (index == ArtworkViewMode.masonry.index) {
               return AllArtMasonry(
                 artworks: artworks,
+                isLoading: isLoading,
                 onTap: _openArtworkDetail,
                 onLongPress: _showArtworkContextMenu,
               );
@@ -1086,27 +1080,18 @@ class _CollectionScreenState extends State<CollectionScreen> {
             if (index == ArtworkViewMode.detail.index) {
               return AllArtDetail(
                 artworks: artworks,
+                isLoading: isLoading,
                 onTap: _openArtworkDetail,
                 onLongPress: _showArtworkContextMenu,
               );
             }
             return _CollectionArtGrid(
               artworks: artworks,
+              isLoading: isLoading,
               onTap: _openArtworkDetail,
               onLongPress: _showArtworkContextMenu,
             );
           },
-        ),
-      if (!isLoading && artworks.isNotEmpty)
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              vertical: MallowTheme.spacingMd,
-            ),
-            child: isLoadingMore
-                ? const Center(child: MallowLoadingIndicator())
-                : const SizedBox.shrink(),
-          ),
         ),
     ];
   }

@@ -21,6 +21,7 @@ import 'package:mallow_wallet/features/settings/screens/show_secrets_screen.dart
 import 'package:mallow_wallet/features/social_vault/screens/sign_in_keys_screen.dart';
 import 'package:mallow_wallet/features/social_vault/services/sign_in_key_label.dart';
 import 'package:mallow_wallet/features/social_vault/services/social_vault_attention.dart';
+import 'package:mallow_wallet/features/social_vault/widgets/sign_in_keys_help_sheet.dart';
 import 'package:mallow_wallet/features/social_vault/widgets/social_vault_attention_banner.dart';
 import 'package:mallow_wallet/features/social_vault/widgets/social_vault_notices.dart';
 import 'package:mallow_wallet/shared/theme/mallow_theme.dart';
@@ -214,12 +215,9 @@ void main() {
 
     expect(find.text('person@example.test'), findsOneWidget);
     expect(find.text('iCloud Keychain'), findsOneWidget);
-    expect(
-      find.text('Device backup · available on this device'),
-      findsOneWidget,
-    );
+    expect(find.text('Device backup · on this device'), findsOneWidget);
     expect(find.text('Passkey · Pixel'), findsOneWidget);
-    expect(find.byTooltip('Remove'), findsNWidgets(2));
+    expect(find.byTooltip('More'), findsNWidgets(2));
     expect(find.text('Add a passkey'), findsOneWidget);
     // The wallet from the older sign-in is listed, marked, and told what it
     // is. It is offered no backup and nothing calls it protected.
@@ -238,9 +236,22 @@ void main() {
     expect(find.textContaining('Back up'), findsNothing);
     // The footer speaks for wallets with sign-in keys only.
     expect(
-      find.textContaining('A wallet with sign-in keys opens with'),
+      find.textContaining('Your wallet opens with your Google sign-in'),
       findsOneWidget,
     );
+    // What a device backup can and cannot do is behind the link, not on the
+    // screen.
+    expect(find.textContaining('Kept in'), findsNothing);
+    await tester.tapOnText(find.textRange.ofSubstring(signInKeysHelpTitle));
+    await tester.pumpAndSettle();
+    expect(find.text(deviceBackupHelp(ios: Platform.isIOS)), findsOneWidget);
+    expect(find.text(lostDeviceHelp(ios: Platform.isIOS)), findsOneWidget);
+    expect(find.text(lostAccountHelp), findsOneWidget);
+    // A sheet takes no tap until a moment after it has slid in.
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Got it'));
+    await tester.pumpAndSettle();
+    expect(find.text(lostAccountHelp), findsNothing);
   });
 
   testWidgets('with only a wallet from the older sign-in, nothing says a '
@@ -251,6 +262,7 @@ void main() {
     expect(_legacyMark, findsOneWidget);
     expect(find.textContaining('alone can open this wallet'), findsOneWidget);
     expect(find.textContaining('encrypted copy it cannot open'), findsNothing);
+    expect(find.textContaining(signInKeysHelpTitle), findsNothing);
     expect(find.textContaining('can never open'), findsNothing);
     expect(find.text('Add a passkey'), findsNothing);
   });
@@ -271,7 +283,7 @@ void main() {
     // action is offered.
     expect(find.text('Add a passkey'), findsNothing);
     expect(find.text('Delete wallet backup'), findsNothing);
-    expect(find.byTooltip('Remove'), findsNothing);
+    expect(find.byTooltip('More'), findsNothing);
   });
 
   group('the screen is gated on entry', () {
@@ -554,7 +566,7 @@ void main() {
       expect(signInKeyKind(platform, onThisDevice: false), 'Device backup');
       expect(
         signInKeyKind(platform, onThisDevice: true),
-        'Device backup · available on this device',
+        'Device backup · on this device',
       );
       expect(
         signInKeyKind(platform, onThisDevice: true, cloudBacked: true),
@@ -570,29 +582,71 @@ void main() {
       expect(paused, isNot(contains('Device backup')));
     });
 
-    test('the caveat of a paused backup does not describe a backup the key '
+    test('the help for a paused backup does not describe a backup the key '
         'is not in', () {
-      final paused = platformBackupCaveat(ios: false, paused: true);
+      final paused = deviceBackupHelp(ios: false, paused: true);
       expect(paused, backupPausedMessage);
-      expect(paused, isNot(contains('lives in Google’s backup')));
-      expect(
-        platformBackupCaveat(ios: false),
-        contains('lives in Google’s backup'),
-      );
+      expect(paused, isNot(contains('Kept in Google’s backup')));
+      expect(deviceBackupHelp(ios: false), contains('Kept in Google’s backup'));
       // iOS has no such state.
       expect(
-        platformBackupCaveat(ios: true, paused: true),
-        platformBackupCaveat(ios: true),
+        deviceBackupHelp(ios: true, paused: true),
+        deviceBackupHelp(ios: true),
       );
     });
   });
 
   test('iOS device backup keys are said to be readable by every device on '
       'the Apple ID', () {
-    final ios = platformBackupCaveat(ios: true);
-    expect(ios, contains('Every device signed in to the same Apple ID'));
-    expect(ios, contains('remove that device from your Apple ID'));
-    expect(platformBackupCaveat(ios: false), isNot(contains('Apple ID')));
+    final ios = lostDeviceHelp(ios: true);
+    expect(ios, contains('every device on the same Apple ID'));
+    expect(ios, contains('Remove the device from your Apple ID'));
+    expect(lostDeviceHelp(ios: false), isNot(contains('Apple ID')));
+    expect(lostDeviceHelp(ios: false), contains('does not lock it out'));
+  });
+
+  group('a key’s row', () {
+    api.SocialVaultSlot platformSlot(String label) =>
+        _slot('p1', api.SocialVaultSlotKind.platform, label);
+
+    test('a device backup the app labelled is listed by its device', () {
+      final ios = signInKeyRowText(
+        platformSlot('iCloud Keychain · iPhone'),
+        onThisDevice: true,
+      );
+      expect(ios.title, 'iPhone');
+      expect(ios.kind, 'Device backup · iCloud Keychain');
+
+      // An Android phone's line still says where its key is now.
+      final android = signInKeyRowText(
+        platformSlot('Android phone · Pixel 8'),
+        onThisDevice: true,
+        cloudBacked: false,
+      );
+      expect(android.title, 'Pixel 8');
+      expect(android.kind, contains('On this phone only'));
+    });
+
+    test('any other label is shown as it is', () {
+      final bare = signInKeyRowText(
+        platformSlot('iCloud Keychain'),
+        onThisDevice: false,
+      );
+      expect(bare.title, 'iCloud Keychain');
+      expect(bare.kind, 'Device backup');
+
+      // A passkey's name is its owner's: never split.
+      final passkey = signInKeyRowText(
+        _slot(
+          'k1',
+          api.SocialVaultSlotKind.passkeyPrf,
+          'iCloud Keychain · Mine',
+        ),
+        onThisDevice: false,
+      );
+      expect(passkey.title, 'iCloud Keychain · Mine');
+      expect(passkey.kind, 'Passkey');
+    });
   });
 
   group('renaming a passkey', () {
@@ -611,6 +665,14 @@ void main() {
 
     final field = find.byKey(const ValueKey('rename-sign-in-key-field'));
 
+    /// The passkey is the last row: its "More" menu, then Rename.
+    Future<void> openRename(WidgetTester tester) async {
+      await tester.tap(find.byTooltip('More').last);
+      await settle(tester);
+      await tester.tap(find.text('Rename'));
+      await settle(tester);
+    }
+
     setUp(() {
       when(() => vaults.cached('vault-1')).thenAnswer(
         (_) async => CachedSocialVault(
@@ -627,11 +689,14 @@ void main() {
     testWidgets('is offered for passkeys only, without the re-auth gate, and '
         'sends the new name', (tester) async {
       await pump(tester, const SignInKeysScreen(preAuthenticated: true));
-      // The passkey row has one; the device backup's label is the app's.
-      expect(find.byTooltip('Rename'), findsOneWidget);
-
-      await tester.tap(find.byTooltip('Rename'));
+      // The passkey's menu has it; the device backup's label is the app's.
+      await tester.tap(find.byTooltip('More').first);
       await settle(tester);
+      expect(find.text('Rename'), findsNothing);
+      Navigator.of(tester.element(find.text('Remove'))).pop();
+      await settle(tester);
+
+      await openRename(tester);
       expect(find.text('Rename passkey'), findsOneWidget);
       expect(
         tester.widget<TextField>(field).controller!.text,
@@ -652,14 +717,12 @@ void main() {
 
     testWidgets('Cancel, or an unchanged name, sends nothing', (tester) async {
       await pump(tester, const SignInKeysScreen(preAuthenticated: true));
-      await tester.tap(find.byTooltip('Rename'));
-      await settle(tester);
+      await openRename(tester);
       await tester.enterText(field, 'Work phone');
       await tester.tap(find.text('Cancel'));
       await settle(tester);
 
-      await tester.tap(find.byTooltip('Rename'));
-      await settle(tester);
+      await openRename(tester);
       await tester.tap(find.text('Save'));
       await settle(tester);
 
@@ -674,8 +737,7 @@ void main() {
         ),
       );
       await pump(tester, const SignInKeysScreen(preAuthenticated: true));
-      await tester.tap(find.byTooltip('Rename'));
-      await settle(tester);
+      await openRename(tester);
       await tester.enterText(field, 'Work phone');
       await tester.tap(find.text('Save'));
       await settle(tester);
@@ -693,14 +755,13 @@ void main() {
       ).thenAnswer((_) async => false);
       await pump(tester, const SignInKeysScreen(preAuthenticated: true));
       expect(find.text('Passkey · Pixel'), findsOneWidget);
-      expect(find.byTooltip('Rename'), findsNothing);
+      expect(find.byTooltip('More'), findsNothing);
     });
 
     /// Opens the sheet, enters [typed] and saves; returns what was sent.
     Future<String> rename(WidgetTester tester, String typed) async {
       await pump(tester, const SignInKeysScreen(preAuthenticated: true));
-      await tester.tap(find.byTooltip('Rename'));
-      await settle(tester);
+      await openRename(tester);
       await tester.enterText(field, typed);
       await tester.tap(find.text('Save'));
       await settle(tester);
@@ -750,8 +811,7 @@ void main() {
         () => vaults.renameSlot(any(), any(), any(), any()),
       ).thenThrow(const SocialVaultLabelException(80));
       await pump(tester, const SignInKeysScreen(preAuthenticated: true));
-      await tester.tap(find.byTooltip('Rename'));
-      await settle(tester);
+      await openRename(tester);
       await tester.enterText(field, 'Work phone');
       await tester.tap(find.text('Save'));
       await settle(tester);
@@ -784,8 +844,7 @@ void main() {
       expect(row.maxLines, 1);
       expect(row.overflow, TextOverflow.ellipsis);
 
-      await tester.tap(find.byTooltip('Rename'));
-      await settle(tester);
+      await openRename(tester);
       expect(tester.widget<TextField>(field).controller!.text, 'Mine  REMOVED');
       await tester.tap(find.text('Cancel'));
       await settle(tester);
@@ -854,10 +913,15 @@ void main() {
       );
       await pump(tester, const SignInKeysScreen(preAuthenticated: true));
 
-      await tester.tap(find.byTooltip('Remove').last);
-      // Not pumpAndSettle: the buttons spin for as long as the sheet is up.
-      await tester.pump();
+      await tester.tap(find.byTooltip('More').last);
+      // A sheet takes no tap until a moment after it has slid in.
+      await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.text('Remove'));
+      // Not pumpAndSettle: the buttons spin for as long as the sheet is up.
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
 
       expect(find.text('Remove “${'n' * 40}…”?'), findsOneWidget);
       Navigator.of(tester.element(find.textContaining('Remove “'))).pop(false);
@@ -926,7 +990,7 @@ void main() {
     );
     await pump(tester, const SignInKeysScreen(preAuthenticated: true));
     expect(find.text('Google backup'), findsOneWidget);
-    expect(find.byTooltip('Remove'), findsNothing);
+    expect(find.byTooltip('More'), findsNothing);
   });
 
   testWidgets('Your secrets lists a vault phrase and a legacy wallet\'s keys', (
@@ -1106,7 +1170,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.byTooltip('Remove'), findsNothing);
+    expect(find.byTooltip('More'), findsNothing);
     expect(find.text('Add a passkey'), findsNothing);
   });
 

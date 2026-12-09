@@ -93,7 +93,7 @@ void main() {
     recentSlot: 400000512,
   );
 
-  /// The `{ result: { tx, setupTx? } }` envelope `POST /v2/tx/auctions/create`
+  /// The `{ result: { tx, setupTx? } }` envelope `POST /v3/tx/auctions/create`
   /// answers with. [setupTx] is null for every non-compressed listing.
   ApiResponse<UnsignedTxWithSetupResponse> createAuctionResponse({
     String? setupTx,
@@ -519,7 +519,7 @@ void main() {
       },
     );
 
-    // `POST /v2/tx/auctions/create` answers with a `setupTx` whenever the
+    // `POST /v3/tx/auctions/create` answers with a `setupTx` whenever the
     // auction is on a compressed NFT whose eventual settle would not fit the
     // 1232-byte packet raw: it creates the address lookup table the auction
     // `tx` is *already compiled against*. [TransactionExecutor.execute] signs
@@ -670,7 +670,7 @@ void main() {
 
   // ── The LUT `setupTx`'s recent_slot, which no blockhash refresh touches ──
   //
-  // `/v2/tx/auctions/create` is not server-co-signed, so `signSendConfirm`'s
+  // `/v3/tx/auctions/create` is not server-co-signed, so `signSendConfirm`'s
   // `_refreshBlockhashIfSafe` rewrites the batch's blockhash on the way out and
   // the transaction never *looks* stale. The `recent_slot` that
   // `create_lookup_table` bakes into the setup tx runs on a
@@ -1229,7 +1229,7 @@ void main() {
 /// A base64 tx carrying the address-lookup-table program's `CreateLookupTable`
 /// instruction — the shape the backend's `alt::create_and_extend_ixs`
 /// emits for the `setupTx` on a deep-tree cNFT auction. Deliberately NOT
-/// pre-signed: `/v2/tx/auctions/create` is never co-signed, which is exactly
+/// pre-signed: `/v3/tx/auctions/create` is never co-signed, which is exactly
 /// why a client-side blockhash refresh hides the dying [recentSlot].
 String _lutSetupTxBase64(String payerAddress, {required int recentSlot}) {
   final payer = Ed25519HDPublicKey.fromBase58(payerAddress);

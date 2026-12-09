@@ -32,11 +32,16 @@ import 'package:flutter/physics.dart';
 ///
 /// Scrollables that pass an explicit `physics:` bypass this — omit `physics:`
 /// on a sheet's scrollable for pull-to-dismiss to reach it.
+///
+/// A route that is not a [ModalBottomSheetRoute] has no drag of its own. It
+/// wraps its page in this with [dragAnywhere], so the parts that don't scroll
+/// pull the sheet too.
 class SheetOverscrollDismiss extends StatefulWidget {
   const SheetOverscrollDismiss({
     required this.child,
     this.dismissVelocity = 700,
     this.dismissThreshold = 0.5,
+    this.dragAnywhere = false,
     super.key,
   });
 
@@ -49,6 +54,10 @@ class SheetOverscrollDismiss extends StatefulWidget {
   /// Fraction of the sheet's height. If the sheet has been pulled down at
   /// least this far on release, it dismisses.
   final double dismissThreshold;
+
+  /// Whether a drag on a part that doesn't scroll pulls the sheet as well. Only
+  /// for a route without a drag of its own, or the sheet moves twice.
+  final bool dragAnywhere;
 
   @override
   State<SheetOverscrollDismiss> createState() => _SheetOverscrollDismissState();
@@ -173,6 +182,12 @@ class _SheetOverscrollDismissState extends State<SheetOverscrollDismiss>
     _reset.animateWith(SpringSimulation(_spring, _offset, 0, velocityY));
   }
 
+  /// Starts the pull from a part that doesn't scroll. Once the sheet is pulled
+  /// (frozen), [_onPointerMove] has already moved it for this event.
+  void _onBodyDrag(DragUpdateDetails details) {
+    if (!_frozen.value) _setOffset(_offset + details.delta.dy);
+  }
+
   bool _onScroll(ScrollNotification n) {
     if (n.metrics.axis != Axis.vertical) return false;
     // Only a finger drag moves the sheet. A fling that coasts into the top
@@ -193,6 +208,15 @@ class _SheetOverscrollDismissState extends State<SheetOverscrollDismiss>
       physics: _ClampTopBouncePhysics(frozen: _frozen),
       overscroll: false,
     );
+    Widget child = ScrollConfiguration(behavior: behavior, child: widget.child);
+    if (widget.dragAnywhere) {
+      // Scrollables are further in, so they win their own drags.
+      child = GestureDetector(
+        excludeFromSemantics: true,
+        onVerticalDragUpdate: _onBodyDrag,
+        child: child,
+      );
+    }
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: _onPointerDown,
@@ -201,10 +225,7 @@ class _SheetOverscrollDismissState extends State<SheetOverscrollDismiss>
       onPointerCancel: (_) => _onPointerEnd(),
       child: NotificationListener<ScrollNotification>(
         onNotification: _onScroll,
-        child: Transform.translate(
-          offset: Offset(0, _offset),
-          child: ScrollConfiguration(behavior: behavior, child: widget.child),
-        ),
+        child: Transform.translate(offset: Offset(0, _offset), child: child),
       ),
     );
   }

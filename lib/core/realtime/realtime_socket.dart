@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/widgets.dart';
+import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../config/environment.dart';
@@ -41,11 +43,17 @@ abstract class RealtimeSocket<T> with WidgetsBindingObserver {
     WebSocketChannelFactory? channelFactory,
     String Function()? wsUrlOverride,
     Random? random,
-  }) : _channelFactory = channelFactory ?? WebSocketChannel.connect,
+  }) : _channelFactory = channelFactory ?? _defaultChannelFactory,
+       _isCustomChannelFactory = channelFactory != null,
        _wsUrlOverride = wsUrlOverride,
        _random = random ?? Random() {
     WidgetsBinding.instance.addObserver(this);
   }
+
+  static const _pingInterval = Duration(seconds: 25);
+
+  static WebSocketChannel _defaultChannelFactory(Uri uri) =>
+      IOWebSocketChannel.connect(uri, pingInterval: _pingInterval);
 
   // ── Subclass contract ──────────────────────────────────────────────────
 
@@ -75,6 +83,7 @@ abstract class RealtimeSocket<T> with WidgetsBindingObserver {
   static const _maxReconnectDelay = Duration(seconds: 300);
 
   final WebSocketChannelFactory _channelFactory;
+  final bool _isCustomChannelFactory;
   final String Function()? _wsUrlOverride;
   final Random _random;
 
@@ -89,6 +98,7 @@ abstract class RealtimeSocket<T> with WidgetsBindingObserver {
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _channelSub;
   bool _channelReady = false;
+  bool _needsReconnectEvent = false;
   Timer? _idleCloseTimer;
   Timer? _reconnectTimer;
   int _reconnectAttempt = 0;
@@ -184,13 +194,13 @@ abstract class RealtimeSocket<T> with WidgetsBindingObserver {
     if (_channel != null) return;
 
     final uri = Uri.parse(_resolveWsUrl());
-    debugPrint('[$debugLabel] connecting to $uri');
+    if (kDebugMode) debugPrint('[$debugLabel] connecting to $uri');
 
     final WebSocketChannel channel;
     try {
       channel = _channelFactory(uri);
     } catch (e, st) {
-      debugPrint('[$debugLabel] connect failed: $e\n$st');
+      if (kDebugMode) debugPrint('[$debugLabel] connect failed: $e\n$st');
       _scheduleReconnect();
       return;
     }
@@ -198,17 +208,33 @@ abstract class RealtimeSocket<T> with WidgetsBindingObserver {
     _channel = channel;
     _channelReady = true;
 
-    // Resubscribe everything we're still watching, and emit synthetic events
-    // so consumers refetch any state that may have changed while down.
+    // Resubscribe everything we're still watching.
     if (_refcounts.isNotEmpty) {
       _send({
         'action': 'subscribe',
         subscribeKeyField: _refcounts.keys.toList(growable: false),
       });
-      for (final key in _refcounts.keys) {
-        final synthetic = syntheticReconnectEvent(key);
-        if (synthetic != null) {
-          _events.add((key: key, event: synthetic));
+      // Only emit synthetic reconnect events after an actual prior disconnect
+      // or pause — never on initial connect, and for real IO sockets only once
+      // the handshake finishes (so failed offline backoff retries don't trigger
+      // storms of doomed HTTP refetches).
+      if (_needsReconnectEvent) {
+        if (_isCustomChannelFactory) {
+          _emitSyntheticReconnectEvents();
+        } else {
+          unawaited(
+            channel.ready.then(
+              (_) {
+                if (_channel == channel && !_disposed && !_paused) {
+                  _emitSyntheticReconnectEvents();
+                }
+              },
+              onError: (_) {
+                // Handshake failed; keep `_needsReconnectEvent = true` for the
+                // next successful reconnect.
+              },
+            ),
+          );
         }
       }
     }
@@ -216,15 +242,27 @@ abstract class RealtimeSocket<T> with WidgetsBindingObserver {
     _channelSub = channel.stream.listen(
       _handleFrame,
       onError: (Object error, StackTrace st) {
-        debugPrint('[$debugLabel] socket error: $error');
+        if (kDebugMode) debugPrint('[$debugLabel] socket error: $error');
         _onChannelClosed();
       },
       onDone: () {
-        debugPrint('[$debugLabel] socket closed (code=${channel.closeCode})');
+        if (kDebugMode) {
+          debugPrint('[$debugLabel] socket closed (code=${channel.closeCode})');
+        }
         _onChannelClosed();
       },
       cancelOnError: true,
     );
+  }
+
+  void _emitSyntheticReconnectEvents() {
+    _needsReconnectEvent = false;
+    for (final key in _refcounts.keys.toList(growable: false)) {
+      final synthetic = syntheticReconnectEvent(key);
+      if (synthetic != null) {
+        _events.add((key: key, event: synthetic));
+      }
+    }
   }
 
   void _onChannelClosed() {
@@ -234,6 +272,7 @@ abstract class RealtimeSocket<T> with WidgetsBindingObserver {
     _channel = null;
     if (_disposed || _paused) return;
     if (_refcounts.isEmpty) return;
+    _needsReconnectEvent = true;
     _scheduleReconnect();
   }
 
@@ -352,7 +391,10 @@ abstract class RealtimeSocket<T> with WidgetsBindingObserver {
         _teardown();
       case AppLifecycleState.resumed:
         _paused = false;
-        if (_refcounts.isNotEmpty) _ensureConnection();
+        if (_refcounts.isNotEmpty) {
+          _needsReconnectEvent = true;
+          _ensureConnection();
+        }
       case AppLifecycleState.inactive:
         // Transient — don't churn the connection.
         break;

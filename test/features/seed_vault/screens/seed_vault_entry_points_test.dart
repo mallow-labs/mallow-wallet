@@ -94,31 +94,47 @@ void main() {
   });
 
   group('Welcome ("I already have a wallet")', () {
-    // The welcome screen owns the availability probe and hands the sheet a
-    // null callback when the device has no Seed Vault; the sheet renders the
-    // row only when it gets one. Exercised directly so the assertion is about
-    // the gate rather than about the onboarding screen's carousel.
-    Widget menu({VoidCallback? onSeedVaultTap}) => ImportWalletMenu(
-      onGoogleSignIn: () async => null,
-      onAppleSignIn: () async => null,
-      onPrivateKeyTap: () {},
-      onHardwareWalletTap: () {},
-      onRecoveryPhraseTap: () {},
-      onSeedVaultTap: onSeedVaultTap,
-    );
+    // The sheet itself carries no Seed Vault button any more: it offers the
+    // recovery phrase and "More options", and the list behind "More options"
+    // is the Add account screen in its onboarding form, which gates the row
+    // the same way.
+    testWidgets('the sheet has no Seed Vault button of its own', (
+      tester,
+    ) async {
+      when(seedVault.isAvailable).thenAnswer((_) async => true);
 
-    testWidgets('hides the Seed Vault row when the caller has no handler for '
-        'it', (tester) async {
-      await pump(tester, menu());
+      await pump(
+        tester,
+        ImportWalletMenu(
+          onGoogleSignIn: () async => null,
+          onAppleSignIn: () async => null,
+          onRecoveryPhraseTap: () {},
+          onMoreOptionsTap: () {},
+        ),
+      );
 
       expect(find.text('Use Seed Vault'), findsNothing);
-      expect(find.text('Use a hardware wallet'), findsOneWidget);
+      expect(find.text('More options'), findsOneWidget);
     });
 
-    testWidgets('shows it when the caller supplies one', (tester) async {
-      await pump(tester, menu(onSeedVaultTap: () {}));
+    testWidgets('"More options" hides the Seed Vault row on a device without '
+        'one', (tester) async {
+      when(seedVault.isAvailable).thenAnswer((_) async => false);
 
-      expect(find.text('Use Seed Vault'), findsOneWidget);
+      await pump(tester, const AddAccountScreen(isOnboarding: true));
+
+      expect(find.text('Import from Seed Vault'), findsNothing);
+      expect(find.text('Connect hardware wallet'), findsOneWidget);
+    });
+
+    testWidgets('"More options" shows it on a device that has one', (
+      tester,
+    ) async {
+      when(seedVault.isAvailable).thenAnswer((_) async => true);
+
+      await pump(tester, const AddAccountScreen(isOnboarding: true));
+
+      expect(find.text('Import from Seed Vault'), findsOneWidget);
     });
   });
 }

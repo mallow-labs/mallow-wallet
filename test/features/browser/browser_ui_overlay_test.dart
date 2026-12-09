@@ -171,12 +171,15 @@ void main() {
     await tester.pumpAndSettle();
     _lastParams!.onWebViewCreated!(controller);
     await tester.pumpAndSettle();
+    // A real document reports its start before its commit, which makes it
+    // generation 1.
+    _lastParams!.onLoadStart!(controller, WebUri(url.toString()));
     _lastParams!.onPageCommitVisible!(controller, WebUri(url.toString()));
     await tester.pumpAndSettle();
     return tester.widget<BrowserWebViewHost>(find.byType(BrowserWebViewHost));
   }
 
-  DappFrameContext frame(Uri url, {int generation = 0}) => DappFrameContext(
+  DappFrameContext frame(Uri url, {int generation = 1}) => DappFrameContext(
     tabId: BrowserSession.instance.activeId!,
     generation: generation,
     origin: Uri.parse(url.origin),
@@ -528,7 +531,7 @@ void main() {
       testWidgets('on a new document', (tester) async {
         final host = await mount(tester, firstParty);
         await overlay(tester, host, true);
-        host.onNavigationStarted(1);
+        host.onNavigationStarted(2);
         await tester.pumpAndSettle();
         expect(scrimOpacity(tester), 0);
         expect(compact(tester), isFalse);

@@ -14,6 +14,7 @@ import 'package:mallow_wallet/core/network/solana_rpc_service.dart';
 import 'package:mallow_wallet/core/security/transaction_auth_gate.dart';
 import 'package:mallow_wallet/core/services/ledger_service.dart';
 import 'package:mallow_wallet/core/services/marketplace_action_flow.dart';
+import 'package:mallow_wallet/core/services/stale_tx_tracker.dart';
 import 'package:mallow_wallet/core/services/token_price_service.dart';
 import 'package:mallow_wallet/core/services/fee_config.dart';
 import 'package:mallow_wallet/core/services/transaction_executor.dart';
@@ -2009,7 +2010,10 @@ void main() {
         'builds burn tx for a 1/1 NFT and sends authority+asset',
         setUp: () {
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => dasFor());
         },
         build: () => MarketBloc(
@@ -2056,7 +2060,12 @@ void main() {
       blocTest<MarketBloc, MarketState>(
         'builds a core-collection burn without an index lookup',
         setUp: () {
-          when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+          when(
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
+          ).thenAnswer(
             // The burn gate requires the update authority for Core
             // Collections (there's no token holder), so the fixture
             // must model it or the pre-flight check refuses the burn.
@@ -2103,7 +2112,10 @@ void main() {
         'would 404 and fail the whole burn prepare',
         setUp: () {
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => dasFor());
         },
         build: () => MarketBloc(
@@ -2155,7 +2167,10 @@ void main() {
           'veto a standard canBurnAsset and the v2 route both accept',
           setUp: () {
             when(
-              mockDasApi.getAsset(testMintAccount),
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
             ).thenAnswer((_) async => dasFor(standard: standard));
           },
           build: () => MarketBloc(
@@ -2205,11 +2220,14 @@ void main() {
       blocTest<MarketBloc, MarketState>(
         'still refuses a standard the burn route cannot build (objkt) '
         'without hitting the API — the allowlist mirrors what '
-        '/v2/tx/assets/burn accepts, so a guaranteed 400 never leaves the '
+        '/v3/tx/assets/burn accepts, so a guaranteed 400 never leaves the '
         'device',
         setUp: () {
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => dasFor(standard: TokenStandard.objkt));
         },
         build: () => MarketBloc(
@@ -2247,7 +2265,12 @@ void main() {
         'pre-flight gate must fail cleanly instead of surfacing a raw '
         'simulation error later (webapp BurnModal parity)',
         setUp: () {
-          when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+          when(
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
+          ).thenAnswer(
             (_) async => dasFor(
               standard: TokenStandard.coreCollection,
               updateAuthority: testWalletAddress,
@@ -2293,7 +2316,12 @@ void main() {
         'copy — the collection is non-empty because prints exist, and '
         '"you cannot burn this" alone would read as a bug to the artist',
         setUp: () {
-          when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+          when(
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
+          ).thenAnswer(
             (_) async => dasFor(
               standard: TokenStandard.coreCollection,
               updateAuthority: testWalletAddress,
@@ -2361,7 +2389,9 @@ void main() {
           ),
         ],
         verify: (_) {
-          verifyNever(mockDasApi.getAsset(any));
+          verifyNever(
+            mockDasApi.getAsset(any, forceRefresh: anyNamed('forceRefresh')),
+          );
         },
       );
     });
@@ -2432,6 +2462,8 @@ void main() {
         owner: testWalletAddress,
       );
 
+      late Completer<void> releaseBuildA;
+
       MarketBloc buildBloc() => MarketBloc(
         mockApi,
         mockApiV2,
@@ -2457,7 +2489,12 @@ void main() {
           blocTest<MarketBloc, MarketState>(
             'v2 escrow verification $scenario',
             setUp: () {
-              when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+              when(
+                mockDasApi.getAsset(
+                  testMintAccount,
+                  forceRefresh: anyNamed('forceRefresh'),
+                ),
+              ).thenAnswer(
                 (_) async => DigitalAsset.fromJson({
                   'id': testMintAccount,
                   'interface': 'MplBubblegumV2',
@@ -2509,7 +2546,12 @@ void main() {
         blocTest<MarketBloc, MarketState>(
           'compressed listing read failure $iface prompts retry before acceptance',
           setUp: () {
-            when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+            when(
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
+            ).thenAnswer(
               (_) async => DigitalAsset.fromJson({
                 'id': testMintAccount,
                 'interface': iface,
@@ -2570,19 +2612,35 @@ void main() {
           blocTest<MarketBloc, MarketState>(
             'v2 accept $restriction is gated before the builder',
             setUp: () {
-              when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+              when(
+                mockDasApi.getAsset(
+                  testMintAccount,
+                  forceRefresh: anyNamed('forceRefresh'),
+                ),
+              ).thenAnswer(
                 (_) async => v2(flags: restriction == 'flags' ? 4 : 0),
               );
               if (restriction == 'collectionUnavailableAsync') {
                 when(
-                  mockDasApi.getAsset(parentMint),
+                  mockDasApi.getAsset(
+                    parentMint,
+                    forceRefresh: anyNamed('forceRefresh'),
+                  ),
                 ).thenAnswer((_) async => throw Exception('unavailable'));
               } else if (restriction == 'collectionUnavailable') {
                 when(
-                  mockDasApi.getAsset(parentMint),
+                  mockDasApi.getAsset(
+                    parentMint,
+                    forceRefresh: anyNamed('forceRefresh'),
+                  ),
                 ).thenThrow(Exception('unavailable'));
               } else {
-                when(mockDasApi.getAsset(parentMint)).thenAnswer(
+                when(
+                  mockDasApi.getAsset(
+                    parentMint,
+                    forceRefresh: anyNamed('forceRefresh'),
+                  ),
+                ).thenAnswer(
                   (_) async => DigitalAsset.fromJson({
                     'id': parentMint,
                     'interface': 'MplCoreCollection',
@@ -2625,7 +2683,12 @@ void main() {
                 ),
             ],
             verify: (_) {
-              verify(mockDasApi.getAsset(parentMint)).called(1);
+              verify(
+                mockDasApi.getAsset(
+                  parentMint,
+                  forceRefresh: anyNamed('forceRefresh'),
+                ),
+              ).called(1);
               if (eligible) {
                 verify(mockApiV2.acceptOfferTx(any)).called(1);
               } else {
@@ -2643,13 +2706,316 @@ void main() {
       // buyer≠seller and NOT the frozen bit, so without this gate the user
       // signs a transaction that fails on-chain — or buys their own artwork
       // from themselves.
+      // Events are handled concurrently, so "accept offer A, dismiss the
+      // sheet, accept offer B" leaves A's work running under B's sheet. These
+      // pin that nothing of A's survives B: not its arguments, not its
+      // transaction, not its refusal.
+      group('a second accept supersedes the first', () {
+        const mintA = 'So11111111111111111111111111111111111111112';
+        const mintB = testMintAccount;
+        const buyerA = '4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T';
+        const buyerB = buyer;
+        const amountA = MarketPrice(
+          rawAmount: 5000000000,
+          currencyMint: solMint,
+        );
+        const amountB = acceptAmount;
+
+        DigitalAsset ownedAsset(String id) => DigitalAsset(
+          id: id,
+          tokenStandard: TokenStandard.nft,
+          isMutable: true,
+          frozen: false,
+          supply: 0,
+          freezeDelegateFrozen: false,
+          permanentFreezeDelegateFrozen: false,
+          hasMasterEditionPlugin: false,
+          owner: testWalletAddress,
+        );
+
+        const acceptA = MarketEvent.acceptOffer(
+          mintAccount: mintA,
+          buyer: buyerA,
+          amount: amountA,
+        );
+        const acceptB = MarketEvent.acceptOffer(
+          mintAccount: mintB,
+          buyer: buyerB,
+          amount: amountB,
+        );
+
+        /// The requests the backend was asked to build, in order.
+        late List<AcceptOfferTxRequest> built;
+
+        /// Answers each build with a transaction named after its buyer, after
+        /// [hold] (when given for that buyer) completes.
+        void stubBuilds({Map<String, Completer<void>> hold = const {}}) {
+          built = [];
+          when(mockApiV2.acceptOfferTx(any)).thenAnswer((invocation) async {
+            final request =
+                invocation.positionalArguments.single as AcceptOfferTxRequest;
+            built.add(request);
+            await hold[request.buyer]?.future;
+            return ApiResponse<UnsignedTxWithSetupResponse>(
+              result: UnsignedTxWithSetupResponse(tx: 'tx-${request.buyer}'),
+            );
+          });
+        }
+
+        Matcher readyWithB() =>
+            isA<TxFlowReady<MarketPrepData, MarketSuccessData>>()
+                .having((s) => s.data.mintAccount, 'mint', mintB)
+                .having((s) => s.data.totalCost, 'amount', amountB)
+                .having((s) => s.data.transactionsBase64, 'transactions', [
+                  'tx-$buyerB',
+                ]);
+
+        Future<void> settle() =>
+            Future<void>.delayed(const Duration(milliseconds: 50));
+
+        late Completer<DigitalAsset> gateA;
+
+        setUp(() {
+          gateA = Completer<DigitalAsset>();
+          when(
+            mockDasApi.getAsset(mintA, forceRefresh: anyNamed('forceRefresh')),
+          ).thenAnswer((_) => gateA.future);
+          when(
+            mockDasApi.getAsset(mintB, forceRefresh: anyNamed('forceRefresh')),
+          ).thenAnswer((_) async => ownedAsset(mintB));
+        });
+
+        blocTest<MarketBloc, MarketState>(
+          'the gate of A answering after B is ready prepares nothing: the '
+          'ready state holds B, and only B was ever built',
+          setUp: stubBuilds,
+          build: buildBloc,
+          act: (bloc) async {
+            bloc.add(acceptA);
+            bloc.add(acceptB);
+            await settle();
+            // B is ready. Now A's gate answers, and A is eligible.
+            gateA.complete(ownedAsset(mintA));
+            await settle();
+          },
+          expect: () => [
+            const TxFlowPreparing<MarketPrepData, MarketSuccessData>(),
+            readyWithB(),
+          ],
+          verify: (bloc) {
+            expect(built, hasLength(1));
+            expect(built.single.buyer, buyerB);
+            expect(built.single.asset, mintB);
+            expect(bloc.state, readyWithB());
+          },
+        );
+
+        blocTest<MarketBloc, MarketState>(
+          'a toggle after the late gate of A still rebuilds B',
+          setUp: stubBuilds,
+          build: buildBloc,
+          act: (bloc) async {
+            bloc.add(acceptA);
+            bloc.add(acceptB);
+            await settle();
+            gateA.complete(ownedAsset(mintA));
+            await settle();
+            bloc.add(
+              const MarketEvent.setAcceptOfferSplit(disablePrimarySplit: false),
+            );
+            await settle();
+          },
+          verify: (bloc) {
+            expect(
+              [for (final request in built) request.buyer],
+              [buyerB, buyerB],
+            );
+            expect(
+              [for (final request in built) request.asset],
+              [mintB, mintB],
+            );
+            expect(bloc.state, readyWithB());
+          },
+        );
+
+        blocTest<MarketBloc, MarketState>(
+          'a late refusal of A does not fail the flow B owns',
+          setUp: stubBuilds,
+          build: buildBloc,
+          act: (bloc) async {
+            bloc.add(acceptA);
+            bloc.add(acceptB);
+            await settle();
+            // A turns out to be held by someone else: a refusal, for A.
+            gateA.complete(
+              const DigitalAsset(
+                id: mintA,
+                tokenStandard: TokenStandard.nft,
+                isMutable: true,
+                frozen: false,
+                supply: 0,
+                freezeDelegateFrozen: false,
+                permanentFreezeDelegateFrozen: false,
+                hasMasterEditionPlugin: false,
+                owner: buyerA,
+              ),
+            );
+            await settle();
+          },
+          expect: () => [
+            const TxFlowPreparing<MarketPrepData, MarketSuccessData>(),
+            readyWithB(),
+          ],
+        );
+
+        blocTest<MarketBloc, MarketState>(
+          'a late lookup failure of A does not fail the flow B owns',
+          setUp: () {
+            stubBuilds();
+            // Create the failing Completer inside the blocTest error zone so
+            // `completeError` propagates into `Result.guard` rather than being
+            // rejected at the zone boundary.
+            when(
+              mockDasApi.getAsset(
+                mintA,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
+            ).thenAnswer((_) => (gateA = Completer<DigitalAsset>()).future);
+          },
+          build: buildBloc,
+          act: (bloc) async {
+            bloc.add(acceptA);
+            bloc.add(acceptB);
+            await settle();
+            gateA.completeError(Exception('DAS unavailable'));
+            await settle();
+          },
+          expect: () => [
+            const TxFlowPreparing<MarketPrepData, MarketSuccessData>(),
+            readyWithB(),
+          ],
+        );
+
+        blocTest<MarketBloc, MarketState>(
+          'a build of A that answers after B is ready is dropped',
+          setUp: () {
+            // A passes its gate at once; its build is what answers late.
+            gateA.complete(ownedAsset(mintA));
+            releaseBuildA = Completer<void>();
+            stubBuilds(hold: {buyerA: releaseBuildA});
+          },
+          build: buildBloc,
+          act: (bloc) async {
+            bloc.add(acceptA);
+            await settle();
+            bloc.add(acceptB);
+            await settle();
+            releaseBuildA.complete();
+            await settle();
+          },
+          expect: () => [
+            const TxFlowPreparing<MarketPrepData, MarketSuccessData>(),
+            readyWithB(),
+          ],
+          verify: (bloc) {
+            expect(
+              [for (final request in built) request.buyer],
+              [buyerA, buyerB],
+              reason: 'A was asked for before B, and never after',
+            );
+            expect(bloc.state, readyWithB());
+          },
+        );
+
+        blocTest<MarketBloc, MarketState>(
+          'a toggle before the gate has passed prepares nothing',
+          setUp: stubBuilds,
+          build: buildBloc,
+          act: (bloc) async {
+            bloc.add(acceptA);
+            bloc.add(
+              const MarketEvent.setAcceptOfferSplit(disablePrimarySplit: false),
+            );
+            await settle();
+          },
+          expect: () => [
+            const TxFlowPreparing<MarketPrepData, MarketSuccessData>(),
+          ],
+          verify: (_) => expect(built, isEmpty),
+        );
+
+        blocTest<MarketBloc, MarketState>(
+          'reset cancels an in-flight accept gate so A never surfaces over idle',
+          setUp: stubBuilds,
+          build: buildBloc,
+          act: (bloc) async {
+            bloc.add(acceptA);
+            await settle();
+            bloc.add(const MarketEvent.reset());
+            await settle();
+            gateA.complete(ownedAsset(mintA));
+            await settle();
+          },
+          expect: () => [
+            const TxFlowPreparing<MarketPrepData, MarketSuccessData>(),
+            const TxFlowIdle<MarketPrepData, MarketSuccessData>(),
+          ],
+          verify: (_) => expect(built, isEmpty),
+        );
+
+        test(
+          'superseded prepare failure leaves the newer prepare tracker intact',
+          () async {
+            final flow = makeFlow();
+            final tracker = StaleTxTracker<List<String>>();
+            final sinkA = txFlowSink<String, String>((_) {});
+            final sinkB = txFlowSink<String, String>((_) {});
+            var gen = 0;
+
+            final releaseA = Completer<void>();
+            final genA = ++gen;
+            final prepA = flow.prepare<String, String>(
+              sink: sinkA,
+              tracker: tracker,
+              isCurrent: () => genA == gen,
+              build: (_) async {
+                await releaseA.future;
+                throw StateError('superseded');
+              },
+              toPrep: (txs, _) => txs.single,
+              errorPrefix: 'A',
+            );
+
+            final genB = ++gen;
+            await flow.prepare<String, String>(
+              sink: sinkB,
+              tracker: tracker,
+              isCurrent: () => genB == gen,
+              build: (_) async => ['tx-B'],
+              toPrep: (txs, _) => txs.single,
+              errorPrefix: 'B',
+            );
+
+            // A fails late after B populated the tracker.
+            releaseA.complete();
+            await prepA;
+
+            // B's rebuild closure must still be tracked for stale-blockhash recovery.
+            expect(await tracker.rebuildNow(), ['tx-B']);
+          },
+        );
+      });
+
       group('eligibility gate', () {
         blocTest<MarketBloc, MarketState>(
           'refuses accepting your own offer without building a tx — the '
           'backend never checks buyer != seller',
           setUp: () {
             when(
-              mockDasApi.getAsset(testMintAccount),
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
             ).thenAnswer((_) async => eligibleAsset);
           },
           build: buildBloc,
@@ -2677,7 +3043,10 @@ void main() {
           'accept instruction cannot move a frozen token',
           setUp: () {
             when(
-              mockDasApi.getAsset(testMintAccount),
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
             ).thenAnswer((_) async => frozenAsset);
           },
           build: buildBloc,
@@ -2707,7 +3076,10 @@ void main() {
           'allows a frozen artwork that carries a mallow listing',
           setUp: () {
             when(
-              mockDasApi.getAsset(testMintAccount),
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
             ).thenAnswer((_) async => frozenAsset);
             when(mockMarketAccounts.readListing(any)).thenAnswer(
               (_) async => presentRead(const {
@@ -2744,7 +3116,10 @@ void main() {
           'standard rather than by a listing',
           setUp: () {
             when(
-              mockDasApi.getAsset(testMintAccount),
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
             ).thenAnswer((_) async => plainPnftAsset);
             when(mockApiV2.acceptOfferTx(any)).thenAnswer(
               (_) async => ApiResponse<UnsignedTxWithSetupResponse>(
@@ -2771,7 +3146,12 @@ void main() {
           'still refuses a delegated pNFT with no mallow listing — a Sale or '
           'staking delegate really does stop the accept',
           setUp: () {
-            when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+            when(
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
+            ).thenAnswer(
               (_) async => const DigitalAsset(
                 id: testMintAccount,
                 tokenStandard: TokenStandard.pnft,
@@ -2810,7 +3190,10 @@ void main() {
           'accepting would sell it out from under the bidder',
           setUp: () {
             when(
-              mockDasApi.getAsset(testMintAccount),
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
             ).thenAnswer((_) async => eligibleAsset);
             when(mockMarketAccounts.readAuctionConfig(any)).thenAnswer(
               (_) async => presentRead(const {
@@ -2847,7 +3230,10 @@ void main() {
           'refuses a bid-less auction on the listing type',
           setUp: () {
             when(
-              mockDasApi.getAsset(testMintAccount),
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
             ).thenAnswer((_) async => eligibleAsset);
             when(mockMarketAccounts.readAuctionConfig(any)).thenAnswer(
               (_) async => presentRead(const {
@@ -2879,7 +3265,12 @@ void main() {
         blocTest<MarketBloc, MarketState>(
           'refuses when the connected wallet no longer holds the artwork',
           setUp: () {
-            when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+            when(
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
+            ).thenAnswer(
               (_) async => const DigitalAsset(
                 id: testMintAccount,
                 tokenStandard: TokenStandard.nft,
@@ -2919,7 +3310,10 @@ void main() {
           'an undetermined listing read does not refuse a frozen artwork',
           setUp: () {
             when(
-              mockDasApi.getAsset(testMintAccount),
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
             ).thenAnswer((_) async => frozenAsset);
             when(mockMarketAccounts.readListing(any)).thenAnswer(
               (_) async => (
@@ -2962,7 +3356,10 @@ void main() {
         'exists before the accept is broadcast',
         setUp: () {
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => eligibleAsset);
           when(mockApiV2.acceptOfferTx(any)).thenAnswer(
             (_) async => ApiResponse<UnsignedTxWithSetupResponse>(
@@ -3007,7 +3404,10 @@ void main() {
           // eligible and carries no creators, so the direct-proceeds toggle
           // resolves hidden.
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => eligibleAsset);
         },
         build: () => MarketBloc(
@@ -3049,7 +3449,10 @@ void main() {
             ),
           );
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => eligibleAsset);
         },
         build: () => MarketBloc(
@@ -3124,7 +3527,10 @@ void main() {
                 invocation.namedArguments[#unsignedTx] as SignedTx,
           );
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => eligibleAsset);
         },
         build: () => MarketBloc(
@@ -3198,7 +3604,10 @@ void main() {
             ),
           );
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => eligibleAsset);
         },
         build: () => MarketBloc(
@@ -3273,7 +3682,10 @@ void main() {
             ),
           ).thenThrow(Exception('no ata'));
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => eligibleAsset);
         },
         build: () => MarketBloc(
@@ -3345,7 +3757,10 @@ void main() {
             ),
           );
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => eligibleAsset);
         }
 
@@ -3355,8 +3770,8 @@ void main() {
           setUp: () {
             stubSimulateInputs();
             when(
-              mockRpcService.getBalanceForAddress(any),
-            ).thenAnswer((_) async => 0);
+              mockRpcService.getAccountLamportsForAddresses(any),
+            ).thenAnswer((_) async => const {});
             when(
               mockRpcService.simulateEncodedTransaction(
                 any,
@@ -3414,7 +3829,7 @@ void main() {
           setUp: () {
             stubSimulateInputs();
             when(
-              mockRpcService.getBalanceForAddress(any),
+              mockRpcService.getAccountLamportsForAddresses(any),
             ).thenThrow(Exception('rpc down'));
           },
           build: () => MarketBloc(
@@ -3459,8 +3874,8 @@ void main() {
             // Seller nets 0.9 SOL, fee account takes 0.02 — deliberately
             // different from the 0.95 / 0.05 the arithmetic would produce.
             when(
-              mockRpcService.getBalanceForAddress(any),
-            ).thenAnswer((_) async => 0);
+              mockRpcService.getAccountLamportsForAddresses(any),
+            ).thenAnswer((_) async => const {});
             when(
               mockRpcService.simulateEncodedTransaction(
                 any,
@@ -3523,7 +3938,10 @@ void main() {
           'the arithmetic split, so the seller is never left shimmering',
           setUp: () {
             when(
-              mockDasApi.getAsset(testMintAccount),
+              mockDasApi.getAsset(
+                testMintAccount,
+                forceRefresh: anyNamed('forceRefresh'),
+              ),
             ).thenAnswer((_) async => eligibleAsset);
             when(mockApiV2.acceptOfferTx(any)).thenAnswer(
               (_) async => ApiResponse<UnsignedTxWithSetupResponse>(
@@ -3622,7 +4040,10 @@ void main() {
                   ],
                 );
                 when(
-                  mockDasApi.getAsset(testMintAccount),
+                  mockDasApi.getAsset(
+                    testMintAccount,
+                    forceRefresh: anyNamed('forceRefresh'),
+                  ),
                 ).thenAnswer((_) async => asset);
                 when(mockApiV2.acceptOfferTx(any)).thenAnswer(
                   (_) async => ApiResponse<UnsignedTxWithSetupResponse>(
@@ -3639,8 +4060,8 @@ void main() {
                   ),
                 );
                 when(
-                  mockRpcService.getBalanceForAddress(any),
-                ).thenAnswer((_) async => 0);
+                  mockRpcService.getAccountLamportsForAddresses(any),
+                ).thenAnswer((_) async => const {});
                 when(
                   mockRpcService.simulateEncodedTransaction(
                     any,
@@ -3699,7 +4120,12 @@ void main() {
                 expect(proceeds.royaltiesToOthersRaw, 6_000);
                 expect(proceeds.isEstimate, isFalse);
                 expect(proceeds.creatorRentMayApply, isFalse);
-                verify(mockDasApi.getAsset(testMintAccount)).called(1);
+                verify(
+                  mockDasApi.getAsset(
+                    testMintAccount,
+                    forceRefresh: anyNamed('forceRefresh'),
+                  ),
+                ).called(1);
               },
             );
           }
@@ -3730,7 +4156,10 @@ void main() {
               'a measured payout ($mint, success=$simulateSuccess)',
               setUp: () {
                 when(
-                  mockDasApi.getAsset(testMintAccount),
+                  mockDasApi.getAsset(
+                    testMintAccount,
+                    forceRefresh: anyNamed('forceRefresh'),
+                  ),
                 ).thenAnswer((_) async => royaltyAsset);
                 when(mockApiV2.acceptOfferTx(any)).thenAnswer(
                   (_) async => ApiResponse<UnsignedTxWithSetupResponse>(
@@ -3748,8 +4177,8 @@ void main() {
                   (call) async => call.namedArguments[#owner] as String,
                 );
                 when(
-                  mockRpcService.getBalanceForAddress(any),
-                ).thenAnswer((_) async => 0);
+                  mockRpcService.getAccountLamportsForAddresses(any),
+                ).thenAnswer((_) async => const {});
                 when(
                   mockRpcService.getTokenAccountAmount(any),
                 ).thenAnswer((_) async => 0);
@@ -3818,7 +4247,12 @@ void main() {
                   proceeds.royaltiesToOthersRaw,
                   native && simulateSuccess ? 1_781_760 : 1_000_000,
                 );
-                verify(mockDasApi.getAsset(testMintAccount)).called(1);
+                verify(
+                  mockDasApi.getAsset(
+                    testMintAccount,
+                    forceRefresh: anyNamed('forceRefresh'),
+                  ),
+                ).called(1);
               },
             );
           }
@@ -3852,7 +4286,10 @@ void main() {
             ),
           ).thenThrow(Exception('no ata'));
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => eligibleAsset);
         },
         build: () => MarketBloc(
@@ -3969,7 +4406,12 @@ void main() {
               result: UnsignedTxWithSetupResponse(tx: testTransactionBase64),
             ),
           );
-          when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+          when(
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
+          ).thenAnswer(
             (_) async => gateAsset(
               standard: TokenStandard.nft,
               // Someone other than the seller holds the update authority.
@@ -4002,7 +4444,12 @@ void main() {
         ],
         verify: (_) {
           // Token-metadata standards never fetch the collection.
-          verifyNever(mockDasApi.getAsset(collectionMint));
+          verifyNever(
+            mockDasApi.getAsset(
+              collectionMint,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
+          );
         },
       );
 
@@ -4018,7 +4465,12 @@ void main() {
               result: UnsignedTxWithSetupResponse(tx: testTransactionBase64),
             ),
           );
-          when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+          when(
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
+          ).thenAnswer(
             (_) async => gateAsset(
               standard: TokenStandard.nft,
               primarySaleHappened: true,
@@ -4065,14 +4517,24 @@ void main() {
               result: UnsignedTxWithSetupResponse(tx: testTransactionBase64),
             ),
           );
-          when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+          when(
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
+          ).thenAnswer(
             (_) async => gateAsset(
               standard: TokenStandard.core,
               collectionKey: collectionMint,
               // No own royalties plugin.
             ),
           );
-          when(mockDasApi.getAsset(collectionMint)).thenAnswer(
+          when(
+            mockDasApi.getAsset(
+              collectionMint,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
+          ).thenAnswer(
             (_) async => gateAsset(
               standard: TokenStandard.coreCollection,
               // owner == collection updateAuthority, which signed ⇒ primary
@@ -4108,7 +4570,12 @@ void main() {
           ),
         ],
         verify: (_) {
-          verify(mockDasApi.getAsset(collectionMint)).called(1);
+          verify(
+            mockDasApi.getAsset(
+              collectionMint,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
+          ).called(1);
         },
       );
 
@@ -4124,14 +4591,22 @@ void main() {
               result: UnsignedTxWithSetupResponse(tx: testTransactionBase64),
             ),
           );
-          when(mockDasApi.getAsset(testMintAccount)).thenAnswer(
+          when(
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
+          ).thenAnswer(
             (_) async => gateAsset(
               standard: TokenStandard.core,
               collectionKey: collectionMint,
             ),
           );
           when(
-            mockDasApi.getAsset(collectionMint),
+            mockDasApi.getAsset(
+              collectionMint,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenThrow(Exception('collection lookup failed'));
         },
         build: buildGateBloc,
@@ -4193,7 +4668,10 @@ void main() {
             ),
           );
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) => gate.future);
         },
         build: () => MarketBloc(
@@ -4257,7 +4735,10 @@ void main() {
             ),
           );
           when(
-            mockDasApi.getAsset(testMintAccount),
+            mockDasApi.getAsset(
+              testMintAccount,
+              forceRefresh: anyNamed('forceRefresh'),
+            ),
           ).thenAnswer((_) async => settledAsset);
         },
         build: () => MarketBloc(
@@ -4378,6 +4859,112 @@ void main() {
               ])
               .having((s) => s.data.hasSetupTx, 'hasSetupTx', isFalse),
         ],
+      );
+    });
+
+    group('Cancel Collector Crypt listing event', () {
+      blocTest<MarketBloc, MarketState>(
+        'builds the marketplace\'s own cancel for the signer and the card, '
+        'under the cancel-listing flow',
+        setUp: () {
+          when(mockApiV2.delistCollectorCryptTx(any)).thenAnswer(
+            (_) async => ApiResponse<UnsignedTxResponse>(
+              result: UnsignedTxResponse(tx: testTransactionBase64),
+            ),
+          );
+        },
+        build: () => MarketBloc(
+          mockApi,
+          mockApiV2,
+          mockWalletManager,
+          mockRpcService,
+          mockAuthService,
+          mockDasApi,
+          makeFlow(),
+          mockPriceService,
+          const FeeConfig(),
+          mockMarketplaceConfig,
+          mockMarketAccounts,
+          mockCurationAttribution,
+        ),
+        act: (bloc) => bloc.add(
+          const MarketEvent.cancelCollectorCryptListing(
+            mintAccount: testMintAccount,
+          ),
+        ),
+        expect: () => [
+          const TxFlowPreparing<MarketPrepData, MarketSuccessData>(),
+          isA<TxFlowReady<MarketPrepData, MarketSuccessData>>()
+              .having((s) => s.data.actionType, 'actionType', 'cancel-listing')
+              .having((s) => s.data.transactionsBase64, 'transactionsBase64', [
+                testTransactionBase64,
+              ])
+              .having((s) => s.data.hasSetupTx, 'hasSetupTx', isFalse),
+        ],
+        verify: (_) {
+          final request =
+              verify(
+                    mockApiV2.delistCollectorCryptTx(captureAny),
+                  ).captured.single
+                  as CollectorCryptDelistTxRequest;
+          expect(request.asset, testMintAccount);
+          expect(request.seller, isNotEmpty);
+          // The Mallow listing builder is never asked about this listing.
+          verifyNever(mockApiV2.cancelFixedPriceTx(any));
+        },
+      );
+    });
+
+    group('Cancel Tensor listing event', () {
+      blocTest<MarketBloc, MarketState>(
+        'builds Tensor\'s own cancel for the signer and the asset, with the '
+        'priority fee, under the cancel-listing flow',
+        setUp: () {
+          when(mockApiV2.delistTensorTx(any)).thenAnswer(
+            (_) async => ApiResponse<UnsignedTxResponse>(
+              result: UnsignedTxResponse(tx: testTransactionBase64),
+            ),
+          );
+        },
+        build: () => MarketBloc(
+          mockApi,
+          mockApiV2,
+          mockWalletManager,
+          mockRpcService,
+          mockAuthService,
+          mockDasApi,
+          makeFlow(),
+          mockPriceService,
+          const FeeConfig(),
+          mockMarketplaceConfig,
+          mockMarketAccounts,
+          mockCurationAttribution,
+        ),
+        act: (bloc) => bloc.add(
+          const MarketEvent.cancelTensorListing(mintAccount: testMintAccount),
+        ),
+        expect: () => [
+          const TxFlowPreparing<MarketPrepData, MarketSuccessData>(),
+          isA<TxFlowReady<MarketPrepData, MarketSuccessData>>()
+              .having((s) => s.data.actionType, 'actionType', 'cancel-listing')
+              .having((s) => s.data.transactionsBase64, 'transactionsBase64', [
+                testTransactionBase64,
+              ])
+              .having((s) => s.data.hasSetupTx, 'hasSetupTx', isFalse),
+        ],
+        verify: (_) {
+          final request =
+              verify(mockApiV2.delistTensorTx(captureAny)).captured.single
+                  as TensorDelistTxRequest;
+          expect(request.asset, testMintAccount);
+          expect(request.seller, isNotEmpty);
+          expect(
+            request.targetPriorityFeeLamports,
+            const FeeConfig().priorityFeeLamports,
+          );
+          // The Mallow listing builder is never asked about this listing.
+          verifyNever(mockApiV2.cancelFixedPriceTx(any));
+        },
       );
     });
 

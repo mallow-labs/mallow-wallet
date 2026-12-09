@@ -164,12 +164,20 @@ class DappRequestCoordinator {
     'eth_sendTransaction',
   };
 
+  static const _readRateWindow = Duration(seconds: 10);
+  static const _maxReadsPerWindowConnected = 180;
+  static const _maxReadsPerWindowUnconnected = 60;
+  static const _maxGetLogsBlockSpan = 10000;
+  final Map<String, List<DateTime>> _readTimestamps = {};
+  final Set<String> _connectedEthOrigins = {};
+
   void invalidate() {
     _epoch++;
     for (final pending in _pending.values) {
       if (!pending.isCompleted) pending.complete();
     }
     _seen.clear();
+    _connectedEthOrigins.clear();
   }
 
   void dispose() {
@@ -237,13 +245,6 @@ class DappRequestCoordinator {
               .contains(method)) {
         throw const DappException(-32601, 'Unsupported method');
       }
-      onActivity?.call(
-        tezos
-            ? 'tezos'
-            : ethereum
-            ? 'eip155'
-            : 'solana',
-      );
       if (jsonEncode(message).length > 400000) {
         throw const DappException(-32602, 'Request is too large');
       }
@@ -488,11 +489,13 @@ class DappRequestCoordinator {
         granted = true;
         _rememberCertificateConnection(context, 'solana', wallet);
       }
+      onActivity?.call('solana');
       if (!signingIn) return _solanaConnection(wallet);
     }
     if (!granted) {
       throw const DappException(4100, 'Connect before requesting a signature');
     }
+    onActivity?.call('solana');
     _requireCertificateConnection(context, 'solana', wallet);
     final signIn = signingIn ? _signInRequest(params, context, wallet) : null;
     // A view-only wallet's transactions continue to a review it can read but
@@ -725,8 +728,11 @@ class DappRequestCoordinator {
     }
     _checkContext(context, admitting: false);
     if (!granted || context.certificateException) {
+      _connectedEthOrigins.remove(context.canonicalOrigin);
       return {'accounts': <Object?>[]};
     }
+    _connectedEthOrigins.add(context.canonicalOrigin);
+    onActivity?.call('eip155');
     return {
       'accounts': [wallet.address],
       'chainId': '0x1',
@@ -748,14 +754,27 @@ class DappRequestCoordinator {
     if (!ethereumReadMethods.contains(method)) {
       throw const DappException(4200, 'Unsupported method');
     }
+    final params =
+        jsonDecode(jsonEncode(raw['params'] ?? const [])) as List<Object?>;
+    if (method == 'eth_getLogs') {
+      _validateGetLogsRange(params);
+    }
+    final connected = _connectedEthOrigins.contains(context.canonicalOrigin);
+    if (connected) {
+      onActivity?.call('eip155');
+    }
+    _enforceReadRateLimit(context.canonicalOrigin, connected: connected);
     if (_reads >= 16) throw const DappException(-32005, 'Too many requests');
     _reads++;
     final epoch = _epoch;
     try {
-      final result = await read(
-        method,
-        jsonDecode(jsonEncode(raw['params'] ?? const [])) as List<Object?>,
-      );
+      if (method == 'eth_getLogs') {
+        await _validateOpenGetLogsRange(params, read);
+        if (epoch != _epoch) {
+          throw const DappException(4001, 'Request cancelled');
+        }
+      }
+      final result = await read(method, params);
       if (epoch != _epoch) {
         throw const DappException(4001, 'Request cancelled');
       }
@@ -764,6 +783,99 @@ class DappRequestCoordinator {
     } finally {
       _reads--;
     }
+  }
+
+  void _enforceReadRateLimit(String origin, {required bool connected}) {
+    final now = DateTime.now();
+    final cutoff = now.subtract(_readRateWindow);
+    final timestamps = _readTimestamps.putIfAbsent(origin, () => <DateTime>[]);
+    timestamps.removeWhere((t) => t.isBefore(cutoff));
+    final limit = connected
+        ? _maxReadsPerWindowConnected
+        : _maxReadsPerWindowUnconnected;
+    if (timestamps.length >= limit) {
+      throw const DappException(-32005, 'Too many requests');
+    }
+    timestamps.add(now);
+    if (_readTimestamps.length > 64) {
+      _readTimestamps.remove(_readTimestamps.keys.first);
+    }
+  }
+
+  static void _validateGetLogsRange(List<Object?> params) {
+    if (params.isEmpty || params.first is! Map) return;
+    final filter = params.first! as Map;
+    final fromRaw = filter['fromBlock'];
+    final toRaw = filter['toBlock'];
+    if (fromRaw is String && fromRaw.toLowerCase() == 'earliest') {
+      if (toRaw == null ||
+          (toRaw is String &&
+              const {
+                'latest',
+                'pending',
+                'safe',
+                'finalized',
+              }.contains(toRaw.toLowerCase()))) {
+        throw const DappException(
+          -32602,
+          'Log query block range is too large.',
+        );
+      }
+      final toNum = _parseHexBlockNumber(toRaw);
+      if (toNum != null && toNum > BigInt.from(_maxGetLogsBlockSpan)) {
+        throw const DappException(
+          -32602,
+          'Log query block range is too large.',
+        );
+      }
+    }
+    final fromNum = _parseHexBlockNumber(fromRaw);
+    final toNum = _parseHexBlockNumber(toRaw);
+    if (fromNum != null && toNum != null) {
+      if (toNum < fromNum ||
+          toNum - fromNum > BigInt.from(_maxGetLogsBlockSpan)) {
+        throw const DappException(
+          -32602,
+          'Log query block range is too large.',
+        );
+      }
+    }
+  }
+
+  /// The half of the range cap [_validateGetLogsRange] cannot decide alone: a
+  /// numbered `fromBlock` whose `toBlock` is left out or is a tag (`latest`,
+  /// `pending`, `safe`, `finalized`). Such a range ends at the head of the
+  /// chain, so `fromBlock: "0x0"` asks for every log there is. The head is
+  /// read through [read] (the adapter keeps `eth_blockNumber` for a few
+  /// seconds) and the same span limit applies.
+  ///
+  /// A head that cannot be read or parsed refuses the query: the range could
+  /// not be checked.
+  static Future<void> _validateOpenGetLogsRange(
+    List<Object?> params,
+    Future<Object?> Function(String method, List<Object?> params) read,
+  ) async {
+    if (params.isEmpty || params.first is! Map) return;
+    final filter = params.first! as Map;
+    // A `blockHash` filter names one block and excludes both bounds.
+    if (filter['blockHash'] != null) return;
+    final fromNum = _parseHexBlockNumber(filter['fromBlock']);
+    if (fromNum == null) return;
+    if (_parseHexBlockNumber(filter['toBlock']) != null) return;
+    final head = _parseHexBlockNumber(await read('eth_blockNumber', const []));
+    if (head == null) {
+      throw const DappException(-32603, 'The Ethereum node request failed.');
+    }
+    if (head - fromNum > BigInt.from(_maxGetLogsBlockSpan)) {
+      throw const DappException(-32602, 'Log query block range is too large.');
+    }
+  }
+
+  static BigInt? _parseHexBlockNumber(Object? value) {
+    if (value is! String || !value.startsWith('0x') || value.length <= 2) {
+      return null;
+    }
+    return BigInt.tryParse(value.substring(2), radix: 16);
   }
 
   Future<Map<String, Object?>> _processEthereum(
@@ -805,6 +917,8 @@ class DappRequestCoordinator {
         granted = true;
         _rememberCertificateConnection(context, 'eip155', wallet);
       }
+      _connectedEthOrigins.add(origin);
+      onActivity?.call('eip155');
       return {
         'accounts': [wallet.address],
         'chainId': '0x1',
@@ -816,6 +930,8 @@ class DappRequestCoordinator {
     if (!granted) {
       throw const DappException(4100, 'Connect before requesting a signature');
     }
+    _connectedEthOrigins.add(origin);
+    onActivity?.call('eip155');
     _requireCertificateConnection(context, 'eip155', wallet);
     if (!wallet.canSign) {
       throw const DappException(4200, 'This wallet is view-only');

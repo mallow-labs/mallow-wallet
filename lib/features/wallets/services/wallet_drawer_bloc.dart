@@ -193,14 +193,24 @@ class WalletDrawerBloc extends Bloc<WalletDrawerEvent, WalletDrawerState>
   // ---------------------------------------------------------------------------
 
   Future<void> _onLoad(_Load event, Emitter<WalletDrawerState> emit) async {
-    emit(const WalletDrawerState.loading());
+    // Keep already-rendered drawer items visible during reloads (e.g. wallet
+    // switch) instead of flashing the drawer to a spinner.
+    if (state is! WalletDrawerLoaded && state is! WalletDrawerOffline) {
+      emit(const WalletDrawerState.loading());
+    }
     final walletsResult = await Result.guard(() async {
-      final all = await _walletRepo.getAllWallets();
-      final active = await _walletRepo.getActiveWallet();
-      final accounts = await _walletRepo.getAccountViews();
+      final reads = await Future.wait<Object?>([
+        _walletRepo.getAllWallets(),
+        _walletRepo.getActiveWallet(),
+        _walletRepo.getAccountViews(),
+        _disabledChains(),
+      ]);
+      final all = reads[0] as List<WalletInfo>;
+      final active = reads[1] as WalletInfo?;
+      final accounts = reads[2] as List<Account>;
       // Wallets on a switched-off network drop out of every list below — the
       // flat/offline one as well as the profile groups.
-      final disabled = await _disabledChains();
+      final disabled = reads[3] as Set<Chain>;
       return (
         walletsOnActiveNetworks(
           all,
@@ -841,24 +851,28 @@ class WalletDrawerBloc extends Bloc<WalletDrawerEvent, WalletDrawerState>
       for (final w in g.wallets) w.address,
   }.toList();
 
-  /// Load cached balances for all addresses. Returns address → totalUsd map.
+  /// Load cached balances for all addresses in parallel. Returns address → totalUsd map.
   Future<Map<String, double>> _loadCachedBalances(
     List<String> addresses,
   ) async {
     final balances = <String, double>{};
-    for (final address in addresses) {
-      try {
-        // Ethereum and Tezos wallets are cached under their own providers, not
-        // the Solana TokenRepository, so every chain in a profile counts toward
-        // its aggregate. See [cachedWalletTotalUsd].
-        final total = await cachedWalletTotalUsd(address);
-        if (total != null) {
-          balances[address] = total;
+    await Future.wait(
+      addresses.map((address) async {
+        try {
+          // Ethereum and Tezos wallets are cached under their own providers, not
+          // the Solana TokenRepository, so every chain in a profile counts toward
+          // its aggregate. See [cachedWalletTotalUsd].
+          final total = await cachedWalletTotalUsd(address);
+          if (total != null) {
+            balances[address] = total;
+          }
+        } catch (e) {
+          debugPrint(
+            '[WalletDrawerBloc] cached balance error for $address: $e',
+          );
         }
-      } catch (e) {
-        debugPrint('[WalletDrawerBloc] cached balance error for $address: $e');
-      }
-    }
+      }),
+    );
     return balances;
   }
 
@@ -878,12 +892,20 @@ class WalletDrawerBloc extends Bloc<WalletDrawerEvent, WalletDrawerState>
     List<String> addresses, {
     String? activeAddress,
   }) async {
-    final stale = <String>[];
-    for (final address in addresses) {
-      if (address == activeAddress || await _tokenRepo.isCacheStale(address)) {
-        stale.add(address);
-      }
-    }
+    final staleness = await Future.wait(
+      addresses.map((address) async {
+        if (address == activeAddress) return true;
+        try {
+          return await isWalletBalanceCacheStale(address);
+        } catch (_) {
+          return _tokenRepo.isCacheStale(address);
+        }
+      }),
+    );
+    final stale = <String>[
+      for (var i = 0; i < addresses.length; i++)
+        if (staleness[i]) addresses[i],
+    ];
 
     final balances = <String, double>{};
     for (var i = 0; i < stale.length; i += _maxConcurrentBalanceFetches) {

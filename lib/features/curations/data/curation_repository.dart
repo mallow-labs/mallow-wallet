@@ -1,6 +1,7 @@
 import 'package:injectable/injectable.dart';
 import 'package:mallow_api/mallow_api.dart' as api;
 
+import '../../../core/network/auth_service.dart' show kSkipSignatureRetryExtra;
 import '../../../shared/utils/user_display.dart';
 import '../../artwork/widgets/add_to_curation_sheet.dart';
 import '../../portfolio/services/portfolio_bloc.dart';
@@ -9,9 +10,10 @@ import '../services/curations_refresh_signal.dart';
 /// Repository for managing user curations (create, list, add/remove artworks).
 @lazySingleton
 class CurationRepository {
-  CurationRepository(this._api);
+  CurationRepository(this._api, this._apiV2);
 
   final api.MallowApiClient _api;
+  final api.MallowApiV2Client _apiV2;
 
   /// Fetch curations mapped to [UserCuration].
   ///
@@ -134,6 +136,26 @@ class CurationRepository {
     await _api.removeArtworkFromCuration(curationId, mintAccount);
     notifyCurationsRefresh();
   }
+
+  /// How many accounts like the curation, and whether the caller's does (false
+  /// without a signed login; the read itself never asks for one).
+  Future<api.CurationLikes> getLikes(String curationId) async =>
+      (await _apiV2.getCurationLikes(curationId)).result;
+
+  /// Like the curation, as the caller's account. Idempotent; returns the state
+  /// after it. [background] marks a like the user did not just tap: its 401
+  /// fails instead of re-signing, which on a hardware wallet is a verify sheet.
+  Future<api.CurationLikes> like(
+    String curationId, {
+    bool background = false,
+  }) async => (await _apiV2.likeCuration(
+    curationId,
+    extras: background ? const {kSkipSignatureRetryExtra: true} : const {},
+  )).result;
+
+  /// Take the account's like back. Idempotent; returns the state after it.
+  Future<api.CurationLikes> unlike(String curationId) async =>
+      (await _apiV2.unlikeCuration(curationId)).result;
 
   /// Fetch a single curation by id along with its artworks.
   ///

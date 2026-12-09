@@ -51,7 +51,7 @@ class MockRequest {
   /// HTTP verb, e.g. `POST`.
   final String method;
 
-  /// Request path, e.g. `/v2/tx/list`.
+  /// Request path, e.g. `/v3/tx/list`.
   final String path;
 
   /// JSON-RPC `method` field when the request was a Solana RPC POST, else
@@ -139,6 +139,12 @@ class MockControl {
   ///   fault, which is what a loading-state case actually needs. (This
   ///   parameter used to inherit a `status: 500` default, so every "slow"
   ///   case was silently also a "broken" case.)
+  /// * [hold] — keep the request in flight until [clearFaults] (or [reset]),
+  ///   then answer it as [status] and [body] say. For a loading state that
+  ///   must still be up after a step whose length the case does not control,
+  ///   such as unlocking: a [delayMs] can run out during that step, a hold
+  ///   cannot. The mock answers anyway after two minutes, and the app's own
+  ///   30 s receive timeout still applies to the request.
   /// * [refuse] — drop the connection instead of answering; models RPC down.
   /// * [times] — fire for the first N matches only, then behave normally.
   ///   Null means "until cleared", which is what you want for a hard outage
@@ -152,6 +158,7 @@ class MockControl {
     String? rpc,
     int? status,
     int delayMs = 0,
+    bool hold = false,
     bool refuse = false,
     int? times,
     Object? body,
@@ -162,6 +169,7 @@ class MockControl {
       'rpc': rpc,
       'status': status,
       'delay_ms': delayMs,
+      'hold': hold,
       'refuse': refuse,
       'times': times,
       'body': body,
@@ -206,7 +214,7 @@ class MockControl {
   /// into a green happy-path pass.
   ///
   /// Every key is optional; each keeps its default until set.
-  /// * `fee_payer` (String) — fee payer baked into generated `/v2/tx/*`
+  /// * `fee_payer` (String) — fee payer baked into generated `/v3/tx/*`
   ///   fixtures; set it to the deterministic test wallet's Solana address.
   /// * `tx_version` (String) — `legacy` or `v0`, the version of those
   ///   generated transactions.

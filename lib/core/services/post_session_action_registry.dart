@@ -59,6 +59,7 @@ class PostSessionActionRegistry {
   final List<VoidCallback> _resetListeners = [];
   final Set<PostSessionRunner> _runners = {};
   final ValueNotifier<int> _runRequests = ValueNotifier<int>(0);
+  final Set<Object> _screenHolders = {};
 
   bool _sessionEverReady = false;
   bool _requestedBeforeReady = false;
@@ -87,6 +88,19 @@ class PostSessionActionRegistry {
   void removeResetListener(VoidCallback listener) =>
       _resetListeners.remove(listener);
 
+  /// Whether a feature has something full-screen on its way or on screen. An
+  /// action that would open a screen of its own keeps it until the next run.
+  bool get screenHeld => _screenHolders.isNotEmpty;
+
+  /// Asks the other actions to wait for [owner]'s screen.
+  void holdScreen(Object owner) => _screenHolders.add(owner);
+
+  /// Ends [owner]'s hold and, when it was the last one, runs the actions that
+  /// waited. Does nothing without a hold.
+  void releaseScreen(Object owner) {
+    if (_screenHolders.remove(owner) && _screenHolders.isEmpty) requestRun();
+  }
+
   /// Records a mounted runner. It takes runs once it reports ready.
   void attach(PostSessionRunner runner) => _runners.add(runner);
 
@@ -110,6 +124,7 @@ class PostSessionActionRegistry {
   void reset() {
     _sessionEverReady = false;
     _requestedBeforeReady = false;
+    _screenHolders.clear();
     _lockSub?.cancel();
     _lockSub = null;
     for (final listener in List.of(_resetListeners)) {

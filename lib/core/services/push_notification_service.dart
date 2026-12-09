@@ -54,10 +54,52 @@ class PushNotificationService {
   String? _currentToken;
   bool _initialized = false;
 
-  /// Fingerprint of the last `token + addresses` set successfully synced with
-  /// every address proven, so a revision bump that did not change the wallet set
-  /// (a rename, a reorder, a wallet switch) costs nothing.
+  /// Fingerprint of the last `token + addresses + Transfers switch` set
+  /// successfully synced with every address proven, so a revision bump that did
+  /// not change the wallet set (a rename, a reorder, a wallet switch) costs
+  /// nothing. Null once a post gets no answer: the backend may have stored it.
   String? _syncedFingerprint;
+
+  /// When the backend last accepted a sync that left this device's wallets
+  /// registered, and null once it accepts an empty set, which leaves nothing
+  /// to keep fresh. In memory only: a cold start syncs, so a new process has
+  /// nothing to remember.
+  DateTime? _lastSyncedAt;
+
+  /// Whether the last post got no answer to act on (no connection, a 5xx, a
+  /// rate limit), so the backend's copy may be behind this device's. The next
+  /// resume then posts again instead of waiting out the day. A Transfers switch
+  /// the backend never heard about is the case that matters.
+  bool _lastPostFailed = false;
+
+  /// When the backend refused the last post outright (any other 4xx). The same
+  /// request would be refused again, so a resume repeats it once a day, not
+  /// every time.
+  DateTime? _lastRefusedAt;
+
+  /// The last post asked for, which the next one waits for ([_inTurn]).
+  Future<void> _posts = Future.value();
+
+  /// The [syncAddresses] waiting for its turn, shared by every caller that asks
+  /// meanwhile, and whether one of them asked for it forced.
+  Future<void>? _queuedSync;
+  bool _queuedSyncForced = false;
+
+  /// The [syncIfStale] in flight, shared by concurrent callers: every mounted
+  /// session reports the same resume.
+  Future<void>? _staleSync;
+
+  /// How old the last sync may be before a resume repeats it.
+  ///
+  /// The backend reads a device's last sync as the last time the app was
+  /// opened, and stops sending to a device that has not synced for 90 days. An
+  /// app that stays in memory never cold-starts, and an unchanged wallet set is
+  /// never re-posted, so without this it would age out while in daily use.
+  static const _resyncAfter = Duration(hours: 24);
+
+  /// The clock [syncIfStale] reads. Replaced in tests.
+  @visibleForTesting
+  DateTime Function() clock = DateTime.now;
 
   /// How many wallets one sync may sign for, and how many failures it tolerates:
   /// each attempt takes up to two calls to the rate-limited challenge routes,
@@ -114,16 +156,15 @@ class PushNotificationService {
     // Calling getToken() before the user grants on iOS can return null and
     // emit warnings.
     //
-    // Isolated from the rest of initialize(): a getToken() that throws (no
-    // network, no APNs token yet) must not skip the listener registration
-    // below, because `_initialized` is already latched and nothing would
-    // re-run it. Nothing is lost — the next wallet mutation re-syncs.
+    // Fire-and-forget: backend token sync and optional proof signing must not
+    // block cold-start rendering or listener registration. Nothing is lost on
+    // failure — the next wallet mutation or stale resume re-syncs.
     if (authorized) {
-      try {
-        await syncAddresses();
-      } catch (e) {
-        debugPrint('[PushNotification] Initial address sync failed: $e');
-      }
+      unawaited(
+        syncAddresses().catchError((Object e) {
+          debugPrint('[PushNotification] Initial address sync failed: $e');
+        }),
+      );
     }
 
     // Listeners are registered unconditionally — they're no-ops without
@@ -131,11 +172,17 @@ class PushNotificationService {
     // catch terminated-state notification taps from prior granted sessions.
     _messaging.onTokenRefresh.listen(_onTokenRefresh);
 
-    // Handle a terminated-state notification tap.
-    // getInitialMessage() returns the RemoteMessage that caused the app to
-    // open from a fully-terminated state. onMessageOpenedApp does NOT fire
-    // in this case — this is the only way to catch it.
-    final initialMessage = await _messaging.getInitialMessage();
+    // Handle a terminated-state notification tap while configuring iOS
+    // foreground presentation in parallel.
+    final initialMessageFuture = _messaging.getInitialMessage();
+    final presentationFuture = FirebaseMessaging.instance
+        .setForegroundNotificationPresentationOptions(
+          alert: true,
+          badge: true,
+          sound: true,
+        );
+    final initialMessage = await initialMessageFuture;
+    await presentationFuture;
     if (initialMessage != null) {
       debugPrint(
         '[PushNotification] Launched from terminated-state notification: '
@@ -144,16 +191,6 @@ class PushNotificationService {
       final route = _routeFromNotification(initialMessage);
       pendingDeepLink.value = route;
     }
-
-    // iOS: configure foreground notification presentation.
-    // By default, iOS suppresses alerts/sound/badge when the app is in the
-    // foreground. This call opts in to showing them while the app is open.
-    await FirebaseMessaging.instance
-        .setForegroundNotificationPresentationOptions(
-          alert: true,
-          badge: true,
-          sound: true,
-        );
 
     // Foreground message handler (notification received while app is open)
     FirebaseMessaging.onMessage.listen(_onForegroundMessage);
@@ -247,8 +284,38 @@ class PushNotificationService {
   ///
   /// View-only wallets are excluded: those are addresses the user is watching,
   /// not holding, and their notifications belong to whoever owns the key.
-  Future<void> syncAddresses() async {
-    final unproven = await _syncCurrentWallets();
+  ///
+  /// [force] posts even when nothing changed since the last confirmed sync.
+  /// Only [syncIfStale] sets it, for the post whose point is its timestamp.
+  ///
+  /// A sync asked for while another is posting runs once that one has finished,
+  /// and reads everything then. So calls made meanwhile share one run, and the
+  /// last post states what the device held and the switches said at the last
+  /// call. Skipped or sent beside the one in flight, a Transfers switch tapped
+  /// twice could leave the backend on the value the user just changed.
+  Future<void> syncAddresses({bool force = false}) {
+    if (force) _queuedSyncForced = true;
+    return _queuedSync ??= _inTurn(() {
+      _queuedSync = null;
+      final forced = _queuedSyncForced;
+      _queuedSyncForced = false;
+      return _syncAddresses(force: forced);
+    });
+  }
+
+  /// Run [post] once every post asked for before it has finished, whether or
+  /// not those succeeded.
+  ///
+  /// The backend keeps whatever arrives last, so two posts in flight together
+  /// could land in either order. [post] must not wait for another turn.
+  Future<T> _inTurn<T>(Future<T> Function() post) {
+    final result = _posts.then((_) => post());
+    _posts = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  Future<void> _syncAddresses({required bool force}) async {
+    final unproven = await _syncCurrentWallets(force: force);
     if (unproven.isEmpty) return;
 
     // After the sync above, so nothing here can hold up a wallet's removal.
@@ -279,7 +346,10 @@ class PushNotificationService {
 
   /// Post the current preference, token and wallets. Returns what the backend
   /// says is still unproven.
-  Future<List<String>> _syncCurrentWallets({String? proofCookie}) async {
+  Future<List<String>> _syncCurrentWallets({
+    String? proofCookie,
+    bool force = false,
+  }) async {
     if (!_prefs.pushNotificationsEnabled) return const [];
 
     final token = _currentToken ?? await _messaging.getToken();
@@ -290,7 +360,56 @@ class PushNotificationService {
         (await _signableWallets()).map((w) => w.address).toSet().toList()
           ..sort();
 
-    return _syncToBackend(token, addresses, proofCookie: proofCookie);
+    return _syncToBackend(
+      token,
+      addresses,
+      proofCookie: proofCookie,
+      force: force,
+    );
+  }
+
+  /// Repeat the sync when the last one is more than a day old.
+  ///
+  /// Called when the app returns to the foreground, once its session is up (a
+  /// cold start runs [initialize], which syncs). Does nothing while push is
+  /// switched off or the OS would not deliver, and never prompts.
+  ///
+  /// A sync that old is forced past the unchanged-set skip: its wallets are
+  /// the same, and the post is what tells the backend the app is still in use.
+  /// So is the one after a post that got no answer, whatever its age. A post
+  /// the backend refused is repeated once a day and no sooner, like an
+  /// accepted one. With no sync on record in this process it runs as an
+  /// ordinary one, which still skips a set the backend already confirmed (a
+  /// device with no wallets has nothing to refresh).
+  Future<void> syncIfStale() {
+    final pending = _staleSync;
+    if (pending != null) return pending;
+    late final Future<void> sync;
+    sync = _syncIfStale().whenComplete(() {
+      if (identical(_staleSync, sync)) _staleSync = null;
+    });
+    return _staleSync = sync;
+  }
+
+  Future<void> _syncIfStale() async {
+    try {
+      if (!_prefs.pushNotificationsEnabled) return;
+      final now = clock();
+      final refusedAt = _lastRefusedAt;
+      if (refusedAt != null && now.difference(refusedAt) <= _resyncAfter) {
+        return;
+      }
+      final last = _lastSyncedAt;
+      final stale = last != null && now.difference(last) > _resyncAfter;
+      final retry = _lastPostFailed || refusedAt != null;
+      if (last != null && !stale && !retry) return;
+      // Before the token is read: asking for one ahead of the grant returns
+      // null on iOS and logs warnings.
+      if (!await isAuthorized()) return;
+      await syncAddresses(force: stale || retry);
+    } catch (e) {
+      debugPrint('[PushNotification] Resume sync failed: $e');
+    }
   }
 
   Future<Iterable<WalletInfo>> _signableWallets() async =>
@@ -349,12 +468,14 @@ class PushNotificationService {
   /// this token server-side, so it needs no session — unlike the older
   /// `/unregister`, which deletes only the row for the address you happen to be
   /// logged in as and therefore cannot clear a multi-wallet device.
-  Future<void> unregister() async {
+  ///
+  /// Waits for a sync in flight, so the empty set is what arrives last.
+  Future<void> unregister() => _inTurn(() async {
     final token = _currentToken;
     if (token == null) return;
     await _syncToBackend(token, const []);
     _currentToken = null;
-  }
+  });
 
   /// Seed the FCM token so a test can drive [syncAddresses] without Firebase.
   ///
@@ -388,8 +509,19 @@ class PushNotificationService {
   /// mallow.art URL for a destination mobile has no screen for; the observer
   /// (SessionInitializer) branches on which.
   ///
+  /// A received transfer is the exception: its push names the wallet and the
+  /// transaction ([ReceivedTransferTarget]), so it opens as that wallet. An
+  /// artwork transfer carries its artwork link too, which the target keeps as
+  /// what to open, and which a build from before the target follows.
+  ///
   /// Falls back to [AppRoutes.home] for a missing or unparseable link.
   String _routeFromNotification(RemoteMessage message) {
+    final transfer = ReceivedTransferTarget.fromPushData(
+      message.data,
+      sentAt: message.sentTime,
+    );
+    if (transfer != null) return transfer.toDestination();
+
     final link = message.data['link'] as String?;
     final destination = resolveNotificationLink(link);
     if (destination == null) {
@@ -411,7 +543,7 @@ class PushNotificationService {
     // `_currentToken`, which by then is the NEW token.
     final previousToken = _currentToken;
     if (previousToken != null && previousToken != newToken) {
-      await _syncToBackend(previousToken, const []);
+      await _inTurn(() => _syncToBackend(previousToken, const []));
     }
 
     _currentToken = newToken;
@@ -419,12 +551,17 @@ class PushNotificationService {
     await syncAddresses();
   }
 
-  /// Replace this token's address set on the backend.
+  /// Replace this token's address set on the backend, and state the device's
+  /// Transfers switch.
   ///
-  /// Skips the call when nothing changed since the last confirmed sync, and
-  /// records the fingerprint only on success with no address left unproven, so
-  /// a failure or a missing proof is retried by the next trigger rather than
-  /// being treated as done.
+  /// Skips the call when nothing changed since the last confirmed sync (unless
+  /// [force]), and records the fingerprint only on success with no address left
+  /// unproven, so a failure or a missing proof is retried by the next trigger
+  /// rather than being treated as done. The switch is part of the fingerprint:
+  /// toggling it changes nothing else, and that post must not be skipped.
+  ///
+  /// Only ever called in turn ([_inTurn]): the fingerprint it compares against
+  /// is the last post's, which has to have been answered by then.
   ///
   /// Returns the addresses the backend holds no proof for. Empty when the call
   /// was skipped or failed, so a failure sends no proofs after it.
@@ -432,9 +569,11 @@ class PushNotificationService {
     String token,
     List<String> addresses, {
     String? proofCookie,
+    bool force = false,
   }) async {
-    final fingerprint = '$token|${addresses.join(',')}';
-    if (fingerprint == _syncedFingerprint) return const [];
+    final transfers = _prefs.pushTransfersEnabled;
+    final fingerprint = '$token|${addresses.join(',')}|transfers=$transfers';
+    if (!force && fingerprint == _syncedFingerprint) return const [];
 
     try {
       final response = await _dio.post<Map<String, dynamic>>(
@@ -445,6 +584,10 @@ class PushNotificationService {
               ? 'ios'
               : 'android',
           'addresses': addresses,
+          // Sent on every sync. The backend keeps its stored value for a
+          // request without the field, which is how a build from before the
+          // switch never changes it.
+          'transfers': transfers,
         },
         options: proofCookie == null
             ? null
@@ -455,6 +598,13 @@ class PushNotificationService {
           .whereType<String>()
           .toList();
       _syncedFingerprint = unproven.isEmpty ? fingerprint : null;
+      _lastPostFailed = false;
+      _lastRefusedAt = null;
+      // An empty set leaves no row behind, so there is nothing whose age the
+      // next resume would need to refresh. An earlier sync's time is dropped
+      // with it, or it would go stale and every resume would post the empty
+      // set again.
+      _lastSyncedAt = addresses.isEmpty ? null : clock();
       debugPrint(
         '[PushNotification] Synced ${addresses.length} addresses, '
         '${unproven.length} unproven',
@@ -462,6 +612,18 @@ class PushNotificationService {
       return unproven;
     } on DioException catch (e) {
       debugPrint('[PushNotification] Address sync failed: ${e.message}');
+      final status = e.response?.statusCode;
+      final refused =
+          status != null &&
+          status >= 400 &&
+          status < 500 &&
+          status != 408 &&
+          status != 429;
+      _lastPostFailed = !refused;
+      _lastRefusedAt = refused ? clock() : null;
+      // Refused, the backend still holds what it last confirmed. Anything else
+      // may have been stored before the answer was lost.
+      if (!refused) _syncedFingerprint = null;
       return const [];
     }
   }

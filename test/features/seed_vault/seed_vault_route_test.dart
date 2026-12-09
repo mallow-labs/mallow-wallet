@@ -16,6 +16,15 @@ void main() {
     expect(isWalletImportLocation(AppRoutes.importPrivateKeyGlobal), isTrue);
   });
 
+  test('the view-only imports on the welcome screen\'s "More options" list '
+      'survive it too', () {
+    // Both are reached before the first wallet exists. The list itself is an
+    // onboarding route, which the guard lets through by prefix.
+    expect(isWalletImportLocation(AppRoutes.watchAddressGlobal), isTrue);
+    expect(isWalletImportLocation(AppRoutes.importProfileGlobal), isTrue);
+    expect(AppRoutes.importOptions, startsWith('/onboarding/'));
+  });
+
   test('an ordinary route is still guarded', () {
     expect(isWalletImportLocation(AppRoutes.home), isFalse);
     expect(isWalletImportLocation(AppRoutes.settings), isFalse);

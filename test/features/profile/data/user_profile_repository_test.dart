@@ -240,6 +240,43 @@ void main() {
     });
   });
 
+  group('updateSettings body', () {
+    Map<String, dynamic> capturedSettings() =>
+        verify(apiClient.updateSettings(captureAny)).captured.single
+            as Map<String, dynamic>;
+
+    setUp(() {
+      when(apiClient.updateSettings(any)).thenAnswer((_) async => okResponse());
+    });
+
+    // Absent means "unchanged" server-side, and an explicit null is a 400:
+    // the networks screen must never touch the API listing.
+    test('omits apiDistribution when not given', () async {
+      await repo.updateSettings(['tezos']);
+
+      final body = capturedSettings();
+      expect(body['disabledChains'], ['tezos']);
+      expect(body.containsKey('apiDistribution'), isFalse);
+    });
+
+    // The profile editor's API switch sends no chains: absent leaves the
+    // stored list alone, so it cannot undo a change made on another device.
+    test('omits disabledChains when not given', () async {
+      await repo.updateSettings(null, apiDistribution: false);
+
+      expect(capturedSettings(), {'apiDistribution': false});
+    });
+
+    test('sends apiDistribution beside the chains when given', () async {
+      await repo.updateSettings(['tezos'], apiDistribution: false);
+
+      expect(capturedSettings(), {
+        'disabledChains': ['tezos'],
+        'apiDistribution': false,
+      });
+    });
+  });
+
   group('OTP', () {
     test('sendEmailOtp posts a verifyEmail OTP request', () async {
       when(

@@ -57,17 +57,39 @@ class NotificationsBloc extends Bloc<NotificationsEvent, NotificationsState> {
 
   final NotificationsRepository _repository;
 
+  /// Remembered when [NotificationsShowPushBanner] arrives while the initial
+  /// fetch is still in flight, so the banner isn't silently dropped.
+  bool _pendingShowPushBanner = false;
+
   Future<void> _onLoad(
     NotificationsLoad event,
     Emitter<NotificationsState> emit,
   ) async {
-    emit(const NotificationsState.loading());
+    final cached = _repository.cachedNotifications;
+    if (cached != null) {
+      emit(
+        NotificationsState.loaded(
+          notifications: _displayable(cached),
+          showPushBanner: _pendingShowPushBanner,
+          isRefreshing: true,
+        ),
+      );
+    } else {
+      emit(const NotificationsState.loading());
+    }
     final result = await Result.guard(_repository.getNotifications);
     switch (result) {
       case ResultSuccess(:final value):
-        // showPushBanner defaults to false — the screen flips it on after
-        // checking notification permissions.
-        emit(NotificationsState.loaded(notifications: _displayable(value)));
+        final showBanner = state is NotificationsLoaded
+            ? (state as NotificationsLoaded).showPushBanner ||
+                  _pendingShowPushBanner
+            : _pendingShowPushBanner;
+        emit(
+          NotificationsState.loaded(
+            notifications: _displayable(value),
+            showPushBanner: showBanner,
+          ),
+        );
         // Acknowledge from the RAW list, not the filtered one. An unread row
         // this build cannot render still counts toward the server's unread
         // flag, so acknowledging only what is on screen would strand the
@@ -75,11 +97,15 @@ class NotificationsBloc extends Bloc<NotificationsEvent, NotificationsState> {
         _acknowledgeOnOpen(value);
       case ResultFailure(:final error):
         debugPrint('[NotificationsBloc] Load failed: ${error.message}');
-        emit(
-          const NotificationsState.error(
-            message: 'Failed to load notifications',
-          ),
-        );
+        if (state is NotificationsLoaded) {
+          emit((state as NotificationsLoaded).copyWith(isRefreshing: false));
+        } else {
+          emit(
+            const NotificationsState.error(
+              message: 'Failed to load notifications',
+            ),
+          );
+        }
     }
   }
 
@@ -184,6 +210,7 @@ class NotificationsBloc extends Bloc<NotificationsEvent, NotificationsState> {
     NotificationsDismissPushBanner event,
     Emitter<NotificationsState> emit,
   ) {
+    _pendingShowPushBanner = false;
     final current = state;
     if (current is NotificationsLoaded) {
       emit(current.copyWith(showPushBanner: false));
@@ -194,6 +221,7 @@ class NotificationsBloc extends Bloc<NotificationsEvent, NotificationsState> {
     NotificationsShowPushBanner event,
     Emitter<NotificationsState> emit,
   ) {
+    _pendingShowPushBanner = true;
     final current = state;
     if (current is NotificationsLoaded) {
       emit(current.copyWith(showPushBanner: true));

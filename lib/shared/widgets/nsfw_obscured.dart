@@ -138,7 +138,22 @@ class _NsfwObscuredState extends State<NsfwObscured> {
     return Stack(
       fit: StackFit.passthrough,
       children: [
-        child,
+        if (blurred)
+          RepaintBoundary(
+            child: ClipRRect(
+              borderRadius: widget.borderRadius ?? BorderRadius.zero,
+              child: ImageFiltered(
+                imageFilter: ImageFilter.blur(
+                  sigmaX: 24,
+                  sigmaY: 24,
+                  tileMode: TileMode.clamp,
+                ),
+                child: child,
+              ),
+            ),
+          )
+        else
+          child,
         if (blurred)
           Positioned.fill(
             child: _NsfwOverlay(
@@ -165,58 +180,55 @@ class _NsfwOverlay extends StatelessWidget {
 
     return ClipRRect(
       borderRadius: borderRadius ?? BorderRadius.zero,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: ColoredBox(
-          color: scrim,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              if (constraints.maxWidth < _compactWidthBreakpoint) {
-                // Tile-sized: the whole overlay is the reveal control.
-                return Semantics(
-                  button: true,
-                  label: 'Reveal artwork',
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onReveal,
-                    child: Center(
-                      child: MallowSvgIcon(
-                        'assets/icons/eye.svg',
-                        width: 24,
-                        height: 24,
-                        color: colors.textPrimary,
-                      ),
+      child: ColoredBox(
+        color: scrim,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth < _compactWidthBreakpoint) {
+              // Tile-sized: the whole overlay is the reveal control.
+              return Semantics(
+                button: true,
+                label: 'Reveal artwork',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onReveal,
+                  child: Center(
+                    child: MallowSvgIcon(
+                      'assets/icons/eye.svg',
+                      width: 24,
+                      height: 24,
+                      color: colors.textPrimary,
                     ),
                   ),
-                );
-              }
-              // Full-size: label + explicit reveal button. The scrim absorbs
-              // taps so a blurred surface can't navigate until revealed.
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {},
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      'NSFW',
-                      style: MallowTheme.editorialSection.copyWith(
-                        color: colors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: MallowTheme.spacingLg),
-                    MallowButton(
-                      label: 'Reveal artwork',
-                      variant: MallowButtonVariant.secondary,
-                      size: MallowButtonSize.small,
-                      svgAsset: 'assets/icons/eye.svg',
-                      onPressed: onReveal,
-                    ),
-                  ],
                 ),
               );
-            },
-          ),
+            }
+            // Full-size: label + explicit reveal button. The scrim absorbs
+            // taps so a blurred surface can't navigate until revealed.
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {},
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    'NSFW',
+                    style: MallowTheme.editorialSection.copyWith(
+                      color: colors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: MallowTheme.spacingLg),
+                  MallowButton(
+                    label: 'Reveal artwork',
+                    variant: MallowButtonVariant.secondary,
+                    size: MallowButtonSize.small,
+                    svgAsset: 'assets/icons/eye.svg',
+                    onPressed: onReveal,
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       ),
     );

@@ -128,9 +128,14 @@ class _ArtworkSheetImageState extends State<ArtworkSheetImage> {
 
   void _probeAspect(String url) {
     _stream?.removeListener(_listener);
-    _stream = CachedNetworkImageProvider(
-      url,
-      cacheManager: MallowImageCacheManager.instance,
+    // Cap the probe decode to a tiny thumbnail: aspect ratio only needs
+    // proportions, not a full-resolution RGBA buffer.
+    _stream = ResizeImage(
+      CachedNetworkImageProvider(
+        url,
+        cacheManager: MallowImageCacheManager.instance,
+      ),
+      width: 128,
     ).resolve(const ImageConfiguration())..addListener(_listener);
   }
 

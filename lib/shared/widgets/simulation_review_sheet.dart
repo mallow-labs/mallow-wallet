@@ -43,8 +43,10 @@ bool _isUnlimited(BigInt allowance) =>
 /// who chose its holder: the token programs, Token Metadata (every pNFT
 /// delegate and lock goes through it), Bubblegum and Core (an NFT's
 /// delegates), the System, Stake, loader and name programs (an account's
-/// owner or authority), and the executors that replay stored instructions
-/// with the signer's privileges.
+/// owner or authority), the executors that replay stored instructions with
+/// the signer's privileges, and DFlow, which gives the close authority of a
+/// swap's token account to an address its caller passes in. DFlow is not on
+/// the published list yet; it is here so that listing it cannot drop the card.
 ///
 /// Everything else on the published list is an application: a marketplace
 /// that delegates a listed NFT to an address of its own, a stake pool that
@@ -68,6 +70,7 @@ const _passThroughPrograms = {
   'SMPLecH534NA9acpos4G6x7uf3LWbCAwZQE9e8ZekMu', // Squads v3
   'SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf', // Squads v4
   'GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw', // SPL Governance
+  'DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH', // DFlow (SetAuthority)
 };
 
 /// Who holds a permission or an authority the transaction hands over.

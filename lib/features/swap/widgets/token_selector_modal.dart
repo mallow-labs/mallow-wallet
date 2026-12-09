@@ -123,51 +123,54 @@ class _TokenSelectorModalState extends State<TokenSelectorModal> {
   }
 
   void _onSearchChanged(String query) {
-    setState(() {
-      if (query.isEmpty) {
-        _filteredTokens = widget.tokens;
-      } else {
-        final lowerQuery = query.toLowerCase();
-        // A pasted mint has to match the tokens the user can already see —
-        // the catalog drops hits that duplicate a local row, so without this
-        // the picker reads "No tokens found" for a mint that is right there.
-        // Mints are base58 and case-sensitive: match the trimmed query
-        // exactly, never as a lowercased substring, which would flood the
-        // list for short queries.
-        final trimmedQuery = query.trim();
-        _filteredTokens = widget.tokens.where((token) {
-          return token.symbol.toLowerCase().contains(lowerQuery) ||
-              token.name.toLowerCase().contains(lowerQuery) ||
-              token.mint == trimmedQuery;
-        }).toList();
-      }
-    });
-    _scheduleCatalogSearch(query);
-  }
-
-  void _scheduleCatalogSearch(String query) {
-    if (widget.catalogSearch == null) return;
-    _catalogDebounceTimer?.cancel();
-    // Bump here rather than when the search runs: the debounce window would
-    // otherwise be unguarded, so a response to the previous query landing
-    // inside it would publish — and clear the spinner — as if it had settled
-    // the query the user has already replaced.
-    final requestId = ++_catalogRequestId;
-    final trimmed = query.trim();
-    if (trimmed.length < _minCatalogQueryLength) {
-      // The bump above also invalidates any in-flight request so its late
-      // result can't repopulate the list the user just cleared.
-      setState(() {
-        _catalogHits = const [];
-        _catalogSearching = false;
-      });
-      return;
+    final List<TokenBalance> nextFiltered;
+    if (query.isEmpty) {
+      nextFiltered = widget.tokens;
+    } else {
+      final lowerQuery = query.toLowerCase();
+      // A pasted mint has to match the tokens the user can already see —
+      // the catalog drops hits that duplicate a local row, so without this
+      // the picker reads "No tokens found" for a mint that is right there.
+      // Mints are base58 and case-sensitive: match the trimmed query
+      // exactly, never as a lowercased substring, which would flood the
+      // list for short queries.
+      final trimmedQuery = query.trim();
+      nextFiltered = widget.tokens.where((token) {
+        return token.symbol.toLowerCase().contains(lowerQuery) ||
+            token.name.toLowerCase().contains(lowerQuery) ||
+            token.mint == trimmedQuery;
+      }).toList();
     }
-    setState(() => _catalogSearching = true);
-    _catalogDebounceTimer = Timer(
-      _catalogDebounce,
-      () => unawaited(_runCatalogSearch(trimmed, requestId)),
-    );
+
+    _catalogDebounceTimer?.cancel();
+    var nextCatalogHits = _catalogHits;
+    var nextCatalogSearching = _catalogSearching;
+    if (widget.catalogSearch != null) {
+      // Bump here rather than when the search runs: the debounce window would
+      // otherwise be unguarded, so a response to the previous query landing
+      // inside it would publish — and clear the spinner — as if it had settled
+      // the query the user has already replaced.
+      final requestId = ++_catalogRequestId;
+      final trimmed = query.trim();
+      if (trimmed.length < _minCatalogQueryLength) {
+        // The bump above also invalidates any in-flight request so its late
+        // result can't repopulate the list the user just cleared.
+        nextCatalogHits = const [];
+        nextCatalogSearching = false;
+      } else {
+        nextCatalogSearching = true;
+        _catalogDebounceTimer = Timer(
+          _catalogDebounce,
+          () => unawaited(_runCatalogSearch(trimmed, requestId)),
+        );
+      }
+    }
+
+    setState(() {
+      _filteredTokens = nextFiltered;
+      _catalogHits = nextCatalogHits;
+      _catalogSearching = nextCatalogSearching;
+    });
   }
 
   Future<void> _runCatalogSearch(String query, int requestId) async {
@@ -210,20 +213,41 @@ class _TokenSelectorModalState extends State<TokenSelectorModal> {
     ];
   }
 
+  bool? _cachedBrowsing;
+  List<TokenBalance>? _cachedBrowseRows;
+  List<TokenBalance>? _cachedFiltered;
+  List<TokenBalance>? _cachedCatalogHits;
+  List<Object> _cachedRows = const [];
+
+  List<Object> _computeRows(bool browsing) {
+    final browseRows = browsing ? _browseRows : null;
+    if (_cachedBrowsing == browsing &&
+        identical(_cachedBrowseRows, browseRows) &&
+        identical(_cachedFiltered, _filteredTokens) &&
+        identical(_cachedCatalogHits, _catalogHits)) {
+      return _cachedRows;
+    }
+    _cachedBrowsing = browsing;
+    _cachedBrowseRows = browseRows;
+    _cachedFiltered = _filteredTokens;
+    _cachedCatalogHits = _catalogHits;
+    return _cachedRows = _withUnverifiedSection(
+      browsing
+          ? (browseRows ?? const <TokenBalance>[])
+          : [..._filteredTokens, ..._catalogHits],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final media = MediaQuery.of(context);
+    final screenHeight = MediaQuery.sizeOf(context).height;
     // Browsing a tab and searching are separate modes: a query searches every
     // token — held, registry and catalog — never just the active tab's.
     final browsing = _hasTabs && !_searching;
-    final rows = _withUnverifiedSection(
-      browsing
-          ? (_browseRows ?? const <TokenBalance>[])
-          : [..._filteredTokens, ..._catalogHits],
-    );
+    final rows = _computeRows(browsing);
     final loading = browsing ? _browseRows == null : _catalogSearching;
     return Container(
-      height: media.size.height * 0.7,
+      height: screenHeight * 0.7,
       decoration: BoxDecoration(
         color: context.mallowColors.bgSurface,
         borderRadius: const BorderRadius.vertical(
@@ -295,6 +319,8 @@ class _TokenSelectorModalState extends State<TokenSelectorModal> {
                           ),
                   )
                 : ListView.builder(
+                    addAutomaticKeepAlives: false,
+                    addRepaintBoundaries: false,
                     keyboardDismissBehavior:
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     padding: EdgeInsets.only(bottom: sheetBottomInset(context)),

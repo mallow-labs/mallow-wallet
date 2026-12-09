@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../shared/theme/mallow_theme.dart';
 import '../../../shared/widgets/loading_indicator.dart';
+import 'all_art_skeleton.dart';
 
 /// Skeleton placeholder for list view art group tiles.
 class ArtGroupTileSkeleton extends StatelessWidget {
@@ -14,7 +15,7 @@ class ArtGroupTileSkeleton extends StatelessWidget {
       child: Row(
         children: [
           // Mosaic thumbnail skeleton
-          ShimmerBox(
+          ImageShimmerGrid(
             width: 60,
             height: 60,
             borderRadius: BorderRadius.circular(MallowTheme.radiusPrimary),
@@ -66,7 +67,7 @@ class ArtGroupGridTileSkeleton extends StatelessWidget {
         // Square thumbnail skeleton
         AspectRatio(
           aspectRatio: 1,
-          child: ShimmerBox(
+          child: ImageShimmerGrid(
             borderRadius: BorderRadius.circular(MallowTheme.radiusPrimary),
           ),
         ),
@@ -89,14 +90,16 @@ class ArtGroupGridTileSkeleton extends StatelessWidget {
   }
 }
 
-/// A sliver that shows skeleton loading placeholders for the portfolio.
+/// A screenful of list-view group placeholders, as a sliver.
 class PortfolioSkeletonList extends StatelessWidget {
-  const PortfolioSkeletonList({super.key, this.itemCount = 6});
-
-  final int itemCount;
+  const PortfolioSkeletonList({super.key});
 
   @override
   Widget build(BuildContext context) {
+    // A 60 px tile plus the divider and its padding.
+    const rowHeight = 60 + 2 * MallowTheme.spacingMd + 1;
+    final itemCount = (MediaQuery.sizeOf(context).height / rowHeight).ceil();
+
     return SliverList(
       delegate: SliverChildBuilderDelegate((context, index) {
         // Alternating items and dividers
@@ -120,11 +123,9 @@ class PortfolioSkeletonList extends StatelessWidget {
   }
 }
 
-/// A sliver grid that shows skeleton loading placeholders for the portfolio.
+/// A screenful of grid-view group placeholders, as a sliver.
 class PortfolioSkeletonGrid extends StatelessWidget {
-  const PortfolioSkeletonGrid({super.key, this.itemCount = 6});
-
-  final int itemCount;
+  const PortfolioSkeletonGrid({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -139,7 +140,7 @@ class PortfolioSkeletonGrid extends StatelessWidget {
         ),
         delegate: SliverChildBuilderDelegate(
           (context, index) => const ArtGroupGridTileSkeleton(),
-          childCount: itemCount,
+          childCount: loadingGridTileCount(context, loaded: 0),
         ),
       ),
     );

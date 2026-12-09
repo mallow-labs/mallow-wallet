@@ -1256,6 +1256,124 @@ void main() {
     expect(review.nftMetadata, isEmpty);
   });
 
+  test('a DAS batch that fails for the ids it had to fetch is asked again, '
+      'even when another id was answered from the cache', () async {
+    // A Token program instruction at the top level, so the review asks DAS
+    // about the accounts it inspects alongside the simulation: [_other] and
+    // [third] here.
+    final third = Ed25519HDPublicKey(List.filled(32, 3));
+    final tokenProgram = Ed25519HDPublicKey.fromBase58(solanaTokenProgram);
+    final keys = [_signer, _other, third, tokenProgram];
+    final tx = SignedTx.fromBytes([
+      1,
+      ...List.filled(64, 0),
+      1,
+      0,
+      1,
+      keys.length,
+      for (final key in keys) ...key.bytes,
+      ..._other.bytes,
+      1,
+      3,
+      3,
+      1,
+      1,
+      0,
+      1,
+      10,
+    ]);
+    Map<String, Object?> token({required bool frozen}) {
+      final bytes = Uint8List(165);
+      bytes.setRange(0, 32, _other.bytes);
+      bytes.setRange(32, 64, _signer.bytes);
+      bytes[64] = 1;
+      bytes[108] = frozen ? 2 : 1;
+      return {
+        'owner': solanaTokenProgram,
+        'lamports': 1,
+        'data': [base64Encode(bytes), 'base64'],
+      };
+    }
+
+    final moon = {
+      'id': _other.toBase58(),
+      'interface': 'FungibleToken',
+      'content': {
+        'metadata': {'symbol': 'MOON'},
+        'links': {'image': 'https://example.com/moon.png'},
+      },
+    };
+    final batches = <List<Object?>>[];
+    final adapter = SolanaDappAdapter(
+      walletManager: _Wallet(),
+      rpc: (chain, method, params) async {
+        switch (method) {
+          case 'getMultipleAccounts':
+            return {
+              'context': {'slot': 10},
+              'value': [
+                _account(2),
+                token(frozen: false),
+                _account(1),
+                _account(1),
+              ],
+            };
+          case 'getFeeForMessage':
+            return {'value': 5000};
+          case 'getAssetBatch':
+            batches.add(List.of(params.first! as List));
+            return switch (batches.length) {
+              // First review: DAS knows only [third], which is cached.
+              1 => [
+                {'id': third.toBase58(), 'interface': 'FungibleToken'},
+              ],
+              // Second review, the batch sent with the simulation: [third]
+              // comes from the cache and the request for [_other] fails.
+              2 => throw StateError('DAS unavailable'),
+              _ => [moon],
+            };
+        }
+        return {
+          'context': {'slot': 10},
+          'value': {
+            'err': null,
+            'accounts': [
+              _account(1),
+              token(frozen: true),
+              _account(1),
+              _account(1),
+            ],
+            'logs': [
+              'Program $solanaTokenProgram invoke [1]',
+              'Program log: Instruction: FreezeAccount',
+              'Program $solanaTokenProgram success',
+            ],
+          },
+        };
+      },
+    );
+    Future<SimulationReview> review() async =>
+        (await adapter.prepareTransaction(
+          transaction: _wire(tx),
+          walletId: 'wallet',
+          address: _signer.toBase58(),
+          origin: 'https://site.example',
+          chain: 'solana:mainnet',
+        )).review;
+
+    final first = await review();
+    expect(batches, hasLength(1));
+    expect(batches.single, containsAll([_other.toBase58(), third.toBase58()]));
+    expect(first.tokenMetadata[_other.toBase58()], isNull);
+
+    final second = await review();
+
+    expect(batches, hasLength(3), reason: 'the failed ids were asked again');
+    expect(batches[1], [_other.toBase58()]);
+    expect(batches[2], contains(_other.toBase58()));
+    expect(second.tokenMetadata[_other.toBase58()]?.symbol, 'MOON');
+  });
+
   test('a token claiming a known symbol shows none of its metadata', () async {
     final review = await _nestedDelegateReview([
       {
@@ -1884,7 +2002,7 @@ void main() {
       gate.complete();
       final (result, batches) = await reviewed;
       expect(batches, [
-        [mint, solanaTokenProgram],
+        [mint],
       ]);
       expect(result.tokenMetadata[mint]?.symbol, 'TKN');
     });
@@ -1900,7 +2018,7 @@ void main() {
           ],
         );
         expect(batches, [
-          [mint, solanaTokenProgram],
+          [mint],
           [outside],
         ]);
         expect(result.tokenMetadata.keys, containsAll([mint, outside]));
@@ -1929,7 +2047,7 @@ void main() {
         },
       );
       expect(batches, [
-        [mint, solanaTokenProgram],
+        [mint],
         [mint],
       ]);
       expect(result.tokenMetadata[mint]?.symbol, 'TKN');

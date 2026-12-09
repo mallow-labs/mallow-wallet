@@ -5,14 +5,15 @@ import 'package:mallow_wallet/shared/theme/mallow_theme.dart';
 import 'package:mallow_wallet/shared/widgets/mallow_button.dart';
 import 'package:mallow_wallet/shared/widgets/mallow_sheet.dart';
 
+/// The welcome screen's "I already have a wallet" sheet: the social sign-in
+/// buttons, the recovery phrase import most people arrive with, and one "More
+/// options" button for every other way to bring a wallet in.
 class ImportWalletMenu extends StatelessWidget {
   const ImportWalletMenu({
     required this.onGoogleSignIn,
     required this.onAppleSignIn,
-    required this.onPrivateKeyTap,
-    required this.onHardwareWalletTap,
     required this.onRecoveryPhraseTap,
-    this.onSeedVaultTap,
+    required this.onMoreOptionsTap,
     super.key,
   });
 
@@ -23,18 +24,12 @@ class ImportWalletMenu extends StatelessWidget {
   /// screen while the SDK launches the browser.
   final Future<SocialAuthResult?> Function() onGoogleSignIn;
   final Future<SocialAuthResult?> Function() onAppleSignIn;
-  final VoidCallback onPrivateKeyTap;
-
-  /// Hardware-wallet import. One button for every device: the caller opens the
-  /// chooser (or the Ledger scan when Ledger is the only device on offer).
-  final VoidCallback onHardwareWalletTap;
   final VoidCallback onRecoveryPhraseTap;
 
-  /// Seed Vault import. Null on every device without a Seed Vault
-  /// implementation — which is every iPhone and every Android phone that is not
-  /// a Solana Mobile device — and the row is then not rendered at all. The
-  /// caller owns that check, so this widget never probes the platform itself.
-  final VoidCallback? onSeedVaultTap;
+  /// Opens the full list of import options (private key, hardware wallet,
+  /// Seed Vault, watch address, mallow profile). The list owns its own
+  /// per-device gating, so the sheet has nothing to probe.
+  final VoidCallback onMoreOptionsTap;
 
   /// Shows the menu and resolves with the [SocialAuthResult] when the user
   /// completes a social sign-in, or null if they dismiss / pick another path.
@@ -42,10 +37,8 @@ class ImportWalletMenu extends StatelessWidget {
     BuildContext context, {
     required Future<SocialAuthResult?> Function() onGoogleSignIn,
     required Future<SocialAuthResult?> Function() onAppleSignIn,
-    required VoidCallback onPrivateKeyTap,
-    required VoidCallback onHardwareWalletTap,
     required VoidCallback onRecoveryPhraseTap,
-    VoidCallback? onSeedVaultTap,
+    required VoidCallback onMoreOptionsTap,
   }) {
     return showMallowSheet<SocialAuthResult?>(
       context: context,
@@ -53,10 +46,8 @@ class ImportWalletMenu extends StatelessWidget {
       builder: (_) => ImportWalletMenu(
         onGoogleSignIn: onGoogleSignIn,
         onAppleSignIn: onAppleSignIn,
-        onPrivateKeyTap: onPrivateKeyTap,
-        onHardwareWalletTap: onHardwareWalletTap,
         onRecoveryPhraseTap: onRecoveryPhraseTap,
-        onSeedVaultTap: onSeedVaultTap,
+        onMoreOptionsTap: onMoreOptionsTap,
       ),
     );
   }
@@ -76,40 +67,20 @@ class ImportWalletMenu extends StatelessWidget {
       onGoogleSignIn: onGoogleSignIn,
       onAppleSignIn: onAppleSignIn,
       otherOptions: (busy) => [
-        // Private key button (outline)
-        MallowButton(
-          label: 'Use a private key',
-          variant: MallowButtonVariant.secondary,
-          enabled: !busy,
-          onPressed: onPrivateKeyTap,
-          isFullWidth: true,
-        ),
-        const SizedBox(height: 12),
-        // Hardware wallet button (outline)
-        MallowButton(
-          label: 'Use a hardware wallet',
-          variant: MallowButtonVariant.secondary,
-          enabled: !busy,
-          onPressed: onHardwareWalletTap,
-          isFullWidth: true,
-        ),
-        // Seed Vault button (outline) — only on a device that has one.
-        if (onSeedVaultTap case final onTap?) ...[
-          const SizedBox(height: 12),
-          MallowButton(
-            label: 'Use Seed Vault',
-            variant: MallowButtonVariant.secondary,
-            enabled: !busy,
-            onPressed: onTap,
-            isFullWidth: true,
-          ),
-        ],
-        const SizedBox(height: 12),
         // Recovery phrase button (primary)
         MallowButton(
           label: 'Use a recovery phrase',
           enabled: !busy,
           onPressed: onRecoveryPhraseTap,
+          isFullWidth: true,
+        ),
+        const SizedBox(height: 12),
+        // Everything else (outline)
+        MallowButton(
+          label: 'More options',
+          variant: MallowButtonVariant.secondary,
+          enabled: !busy,
+          onPressed: onMoreOptionsTap,
           isFullWidth: true,
         ),
       ],

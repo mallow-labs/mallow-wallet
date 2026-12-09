@@ -91,8 +91,9 @@ Future<void> showSwapSheet(
     builder: (_) => MultiBlocProvider(
       providers: [
         BlocProvider(
-          create: (_) =>
-              sl<TokenBalanceBloc>()..add(const TokenBalanceEvent.load()),
+          create: (_) => sl<TokenBalanceBloc>()
+            ..solanaOnly = true
+            ..add(const TokenBalanceEvent.load()),
         ),
         BlocProvider(create: (_) => sl<SwapBloc>()),
       ],
@@ -114,11 +115,13 @@ class SwapSheet extends StatefulWidget {
   State<SwapSheet> createState() => _SwapSheetState();
 }
 
-class _SwapSheetState extends State<SwapSheet> {
+class _SwapSheetState extends State<SwapSheet> with WidgetsBindingObserver {
   final _amountController = TextEditingController();
   Timer? _quoteDebounce;
   Timer? _countdownTicker;
-  int _secondsToRefresh = SwapConstants.quoteRefreshInterval.inSeconds;
+  final ValueNotifier<int> _secondsToRefresh = ValueNotifier<int>(
+    SwapConstants.quoteRefreshInterval.inSeconds,
+  );
 
   /// True once the user has committed to a swap (tapped Swap). Gates the
   /// `Swap Failed` event so a failed *quote* fetch — which also lands in
@@ -195,14 +198,34 @@ class _SwapSheetState extends State<SwapSheet> {
       _pushBalances(context.read<TokenBalanceBloc>().state);
       unawaited(_loadSources(context.read<SwapBloc>().state.sellToken));
     });
+    WidgetsBinding.instance.addObserver(this);
+    _startCountdownTicker();
+  }
+
+  void _startCountdownTicker() {
+    _countdownTicker?.cancel();
     _countdownTicker = Timer.periodic(const Duration(seconds: 1), _onTick);
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _countdownTicker?.cancel();
+      _countdownTicker = null;
+    } else if (state == AppLifecycleState.resumed && _countdownTicker == null) {
+      _startCountdownTicker();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_balancesInvalidatedSub?.cancel());
     _quoteDebounce?.cancel();
     _countdownTicker?.cancel();
+    _secondsToRefresh.dispose();
     _amountController.dispose();
     super.dispose();
   }
@@ -347,9 +370,9 @@ class _SwapSheetState extends State<SwapSheet> {
   /// sell-side row and Half/Max read from.
   void _onSourceSwitched(WalletInfo wallet) {
     final bloc = context.read<SwapBloc>();
+    _secondsToRefresh.value = SwapConstants.quoteRefreshInterval.inSeconds;
     setState(() {
       _sourceAddress = wallet.address;
-      _secondsToRefresh = SwapConstants.quoteRefreshInterval.inSeconds;
     });
     bloc.add(const SwapEvent.sourceWalletChanged());
     context.read<TokenBalanceBloc>().add(const TokenBalanceEvent.refresh());
@@ -359,17 +382,15 @@ class _SwapSheetState extends State<SwapSheet> {
   void _onTick(Timer _) {
     final flow = context.read<SwapBloc>().state.flow;
     if (flow is! TxFlowReady<SwapQuoteData, SwapSuccessData>) return;
-    if (_secondsToRefresh <= 1) {
+    if (_secondsToRefresh.value <= 1) {
       _refreshQuote();
     } else {
-      setState(() => _secondsToRefresh--);
+      _secondsToRefresh.value -= 1;
     }
   }
 
   void _refreshQuote() {
-    setState(
-      () => _secondsToRefresh = SwapConstants.quoteRefreshInterval.inSeconds,
-    );
+    _secondsToRefresh.value = SwapConstants.quoteRefreshInterval.inSeconds;
     context.read<SwapBloc>().add(const SwapEvent.getQuote());
   }
 
@@ -421,9 +442,7 @@ class _SwapSheetState extends State<SwapSheet> {
     // fee — restart the countdown so the ticker doesn't fire a duplicate
     // refresh moments later.
     if (before != (prefs.swapSlippageBps, fee.routerLamports)) {
-      setState(
-        () => _secondsToRefresh = SwapConstants.quoteRefreshInterval.inSeconds,
-      );
+      _secondsToRefresh.value = SwapConstants.quoteRefreshInterval.inSeconds;
     }
   }
 
@@ -640,9 +659,7 @@ class _SwapSheetState extends State<SwapSheet> {
       // coalescing would hand straight back to that reload.
       _amountController.clear();
       context.read<SwapBloc>().add(const SwapEvent.reset());
-      setState(
-        () => _secondsToRefresh = SwapConstants.quoteRefreshInterval.inSeconds,
-      );
+      _secondsToRefresh.value = SwapConstants.quoteRefreshInterval.inSeconds;
     } else if (flow is TxFlowFailure<SwapQuoteData, SwapSuccessData>) {
       // Only a *committed* swap counts as a failed swap — a failed quote
       // fetch lands here too but isn't a swap attempt.
@@ -756,6 +773,24 @@ class _SwapSheetState extends State<SwapSheet> {
                         const SizedBox(height: MallowTheme.spacingLg),
                         ?_sourceLine(context, state),
                         _swapButton(context, state),
+                        // A lost `/execute` answer being chased: the swap may
+                        // already be on-chain, so say so rather than spin.
+                        if (state.flow case TxFlowBroadcasting<
+                          SwapQuoteData,
+                          SwapSuccessData
+                        >(
+                          :final label?,
+                        )) ...[
+                          const SizedBox(height: MallowTheme.spacingSm),
+                          Text(
+                            label,
+                            key: const ValueKey('swap-still-confirming'),
+                            textAlign: TextAlign.center,
+                            style: MallowTheme.uiCaption.copyWith(
+                              color: context.mallowColors.textSecondary,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -1024,9 +1059,12 @@ class _SwapSheetState extends State<SwapSheet> {
             style: MallowTheme.uiMeta.copyWith(color: colors.textPrimary),
           ),
         ),
-        Text(
-          'Refresh in $_secondsToRefresh sec',
-          style: MallowTheme.uiMeta.copyWith(color: colors.textSecondary),
+        ValueListenableBuilder<int>(
+          valueListenable: _secondsToRefresh,
+          builder: (_, seconds, _) => Text(
+            'Refresh in $seconds sec',
+            style: MallowTheme.uiMeta.copyWith(color: colors.textSecondary),
+          ),
         ),
         const SizedBox(width: MallowTheme.spacingSm),
         TapTargetExpander(

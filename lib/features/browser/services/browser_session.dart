@@ -105,6 +105,7 @@ class BrowserSession extends ChangeNotifier {
 
   Future<void> load() {
     if (_retired) return Future.value();
+    unawaited(BrowserDomainPolicy.initialize());
     return _loading ??= _load();
   }
 
@@ -169,8 +170,10 @@ class BrowserSession extends ChangeNotifier {
     _writeTail = write.then<void>(
       (_) {
         if (_retired) return;
-        error = null;
-        notifyListeners();
+        if (error != null) {
+          error = null;
+          notifyListeners();
+        }
       },
       onError: (Object _, StackTrace _) {
         if (_retired) return;

@@ -109,9 +109,14 @@ class ActivityRepository {
     if (page != null && page != 0) return response;
 
     final cacheKey = addressScopeKey(addresses);
-    final cachedOptimistic = (await getCachedActivities(
-      cacheKey,
-    )).where(_isOptimistic).toList();
+    // Avoid JSON-decoding every cached activity row on page-0 fetches: filter
+    // the raw JSON blobs for the optimistic marker before decoding.
+    final cachedRows = await _database.getActivities(cacheKey);
+    final cachedOptimistic = <api.Activity>[
+      for (final row in cachedRows)
+        if (row.jsonData.contains('"_optimistic":true'))
+          _mapDbActivityToModel(row),
+    ].where(_isOptimistic).toList();
     final local = {
       for (final activity in [
         ...?_optimisticActivities[cacheKey]?.values,
@@ -237,6 +242,7 @@ class ActivityRepository {
       signature: dbActivity.txId,
       status: api.ActivityStatus.finalized,
       data: (jsonData['data'] as Map<String, dynamic>?) ?? {},
+      displayLabel: jsonData['displayLabel'] as String?,
     );
   }
 
@@ -293,7 +299,15 @@ class ActivityRepository {
       mintAccount: Value(mintAccount),
       amount: Value(amount),
       tokenMint: Value(tokenMint),
-      jsonData: Value(jsonEncode({'data': activity.data})),
+      // The label goes with the data: the server names what the type can't
+      // ("App interaction: …"), and a row of a type this build doesn't know has
+      // nothing else to show.
+      jsonData: Value(
+        jsonEncode({
+          'data': activity.data,
+          'displayLabel': activity.displayLabel,
+        }),
+      ),
       timestamp: Value(activity.timestamp),
       cachedAt: Value(now),
     );
@@ -354,6 +368,10 @@ class ActivityRepository {
         return 'Unstaked';
       case api.ActivityType.stakeWithdraw:
         return 'Claimed stake';
+      case api.ActivityType.burn:
+        return 'Burned';
+      case api.ActivityType.edit:
+        return 'Edited';
       case api.ActivityType.unknown:
         return 'Transaction';
     }

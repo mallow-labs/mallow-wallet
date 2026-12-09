@@ -131,7 +131,7 @@ class TransactionExecutor {
   /// Why that matters: a batch is signed, broadcast and **confirmed** one tx
   /// at a time, and each tx needs its own user approval, so a batch of N
   /// chunks compiled by the backend against ONE blockhash (as
-  /// `/v2/tx/nft/edit-collection-artworks` does) routinely outlives it. When
+  /// `/v3/tx/nft/edit-collection-artworks` does) routinely outlives it. When
   /// such a batch is server-co-signed the blockhash cannot be refreshed
   /// client-side, so chunk k > 0 fails with "Blockhash not found" and the
   /// edit is left **partially applied** with no recovery. The pre-loop check

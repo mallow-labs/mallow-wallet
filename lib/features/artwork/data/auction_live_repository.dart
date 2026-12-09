@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:injectable/injectable.dart';
 import 'package:mallow_api/mallow_api.dart' as api;
 
-/// Wraps `GET /v2/auctions/:mint` — live `MallowAuction` PDA snapshot.
+/// Wraps `GET /v3/auctions/:mint` — live `MallowAuction` PDA snapshot.
 /// Polled by the auction sheets while the auction is active so the
 /// countdown / "Highest bid by …" line stays in sync with chain state
 /// without waiting for an indexer cycle.

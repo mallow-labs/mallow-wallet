@@ -343,9 +343,51 @@ class ReviewIcon extends StatelessWidget {
   }
 }
 
+/// Marks the reviews beneath it as asked for by link, by another app or a
+/// page in another browser. Such a sender reports its own origin and nothing
+/// commits it, so a review under this shows the origin without the lock and
+/// with [ReviewUnverifiedSenderNotice]: [ReviewOriginChip] does both itself.
+class ReviewUnverifiedSender extends InheritedWidget {
+  const ReviewUnverifiedSender({required super.child, super.key});
+
+  /// Whether the review [context] is in was asked for by link.
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<ReviewUnverifiedSender>() !=
+      null;
+
+  @override
+  bool updateShouldNotify(ReviewUnverifiedSender oldWidget) => false;
+}
+
+/// What a connect sheet and every later review say of a sender that named
+/// itself [host] in a link. One sentence, so that the warning the user
+/// accepted at the connect is the one they see again at each signature.
+String unverifiedSenderNotice(String host) =>
+    'This request came by link from another app or website, which says it '
+    "is $host. mallow can't verify that.";
+
+/// [unverifiedSenderNotice] in the warning colour, centred.
+class ReviewUnverifiedSenderNotice extends StatelessWidget {
+  const ReviewUnverifiedSenderNotice({required this.host, super.key});
+  final String host;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    unverifiedSenderNotice(host),
+    textAlign: TextAlign.center,
+    style: MallowTheme.uiMeta.copyWith(
+      letterSpacing: 0,
+      color: context.mallowColors.warning,
+    ),
+  );
+}
+
 /// The requesting site as the native layer committed it: icon, authority and
 /// a lock for HTTPS. The authority is never ellipsized, since a truncated host
 /// is exactly how a look-alike domain hides; it wraps instead.
+///
+/// Under a [ReviewUnverifiedSender] nothing committed the origin: the chip
+/// drops the lock and says so beneath itself.
 class ReviewOriginChip extends StatelessWidget {
   const ReviewOriginChip({required this.origin, this.icon, super.key});
 
@@ -362,10 +404,13 @@ class ReviewOriginChip extends StatelessWidget {
     final authority = uri != null && uri.authority.isNotEmpty
         ? uri.authority
         : origin;
-    final secure = uri?.scheme == 'https';
-    return Center(
+    final unverified = ReviewUnverifiedSender.of(context);
+    final secure = uri?.scheme == 'https' && !unverified;
+    final chip = Center(
       child: Semantics(
-        label: 'Request from $origin',
+        label: unverified
+            ? 'Request by link, from a sender that says it is $origin'
+            : 'Request from $origin',
         excludeSemantics: true,
         child: Container(
           constraints: const BoxConstraints(minHeight: 32),
@@ -416,6 +461,18 @@ class ReviewOriginChip extends StatelessWidget {
           ),
         ),
       ),
+    );
+    if (!unverified) return chip;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        chip,
+        const SizedBox(height: 8),
+        ReviewUnverifiedSenderNotice(
+          key: const Key('review-sender-notice'),
+          host: uri != null && uri.host.isNotEmpty ? uri.host : origin,
+        ),
+      ],
     );
   }
 }

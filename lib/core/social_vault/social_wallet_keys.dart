@@ -8,6 +8,7 @@ import 'package:solana/base58.dart' as base58;
 import 'package:solana/solana.dart' show Ed25519HDKeyPair;
 
 import '../crypto/derivation.dart';
+import '../utils/background_isolate.dart';
 import 'social_vault_crypto.dart';
 
 /// The three chain keys of a social vault wallet, in exactly the formats the
@@ -60,7 +61,10 @@ class SocialWalletKeys {
           ethereum.toLowerCase() == ethereumAddress.toLowerCase()) &&
       (tezos == null || tezos == tezosAddress);
 
-  static Future<SocialWalletKeys> _fromMnemonic(String mnemonic) async {
+  static Future<SocialWalletKeys> _fromMnemonic(String mnemonic) =>
+      runInBackgroundIsolate(_deriveFromMnemonic, mnemonic);
+
+  static Future<SocialWalletKeys> _deriveFromMnemonic(String mnemonic) async {
     // The same spelling the phrase is sealed and read in: BIP39 hashes the
     // text, so any other would derive another wallet.
     final normalized = SocialVaultCrypto.normalizeMnemonic(mnemonic);

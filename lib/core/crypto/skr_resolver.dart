@@ -55,6 +55,10 @@ class SkrResolver {
     customHeaders: Config.clientIdHeadersFor(Uri.parse(_rpcUrl)),
   );
 
+  static const _cacheTtl = Duration(minutes: 5);
+  static const _maxCacheEntries = 64;
+  static final Map<String, ({String address, DateTime fetchedAt})> _cache = {};
+
   /// Check if an input looks like a .skr name.
   static bool isSkrDomain(String input) {
     final trimmed = input.trim().toLowerCase();
@@ -65,7 +69,16 @@ class SkrResolver {
   ///
   /// Returns the address, or null if the name does not exist, has expired, or
   /// cannot be resolved safely.
-  static Future<String?> resolve(String domain) async {
+  ///
+  /// [fresh] skips the cache: the read a send makes just before it signs.
+  static Future<String?> resolve(String domain, {bool fresh = false}) async {
+    final key = domain.trim().toLowerCase();
+    final cached = _cache[key];
+    if (!fresh &&
+        cached != null &&
+        DateTime.now().difference(cached.fetchedAt) < _cacheTtl) {
+      return cached.address;
+    }
     try {
       final nameAccount = await deriveNameAccount(domain);
       if (nameAccount == null) return null;
@@ -76,10 +89,18 @@ class SkrResolver {
         commitment: Commitment.confirmed,
       );
       final data = account.value?.data;
-      return resolveFromAccount(
+      final resolved = resolveFromAccount(
         data is BinaryAccountData ? data.data : null,
         nowSeconds: DateTime.now().millisecondsSinceEpoch ~/ 1000,
       );
+      // A miss is not cached: the name may be registered a moment later.
+      if (resolved != null) {
+        if (_cache.length >= _maxCacheEntries) {
+          _cache.remove(_cache.keys.first);
+        }
+        _cache[key] = (address: resolved, fetchedAt: DateTime.now());
+      }
+      return resolved;
     } catch (e) {
       AppLogger.warn('SkrResolver', 'Failed to resolve $domain: $e');
       return null;

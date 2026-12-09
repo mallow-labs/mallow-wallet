@@ -1,16 +1,18 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:in_app_review/in_app_review.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/models/account.dart';
 import '../../../core/network/auth_service.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/services/app_review_service.dart';
 import '../../../core/services/avatar_service.dart';
+import '../../../core/services/feature_slots.dart';
 import '../../../core/session/session_manager.dart';
 import '../../../di.dart';
 import '../../../shared/theme/mallow_theme.dart';
@@ -19,6 +21,7 @@ import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/utils/address_utils.dart';
 import '../../../shared/utils/price_format.dart';
 import '../../../shared/widgets/account_avatar.dart';
+import '../../../shared/widgets/app_snack_bar.dart';
 import '../../../shared/widgets/mallow_button.dart';
 import '../../../shared/widgets/mallow_network_image.dart';
 import '../../../shared/widgets/mallow_refresh_indicator.dart';
@@ -29,7 +32,7 @@ import '../../../shared/widgets/switch_pill.dart';
 import '../../../shared/widgets/tap_target_expander.dart';
 import '../../../shared/widgets/wallet_type_badge.dart';
 import '../../notifications/data/notifications_repository.dart';
-import '../../profile/data/user_profile_repository.dart';
+import '../../portfolio/services/token_balance_bloc.dart';
 import '../../profile/widgets/profile_required_sheet.dart';
 import '../../receive/sheets/account_receive_sheet.dart';
 import '../../scan/widgets/scan_qr_code.dart';

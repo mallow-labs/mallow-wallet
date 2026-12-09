@@ -237,6 +237,74 @@ void main() {
     });
   }
 
+  group('a Profile session whose group is not rebuilt yet', () {
+    const account = Account(id: 'held', name: 'Held', wallets: [wallet]);
+    const profile = ProfileGroup(
+      wallets: [wallet],
+      isAnon: false,
+      userId: 'user-1',
+      username: 'collector',
+    );
+
+    setUp(() {
+      when(() => session.mode).thenReturn(LoginMode.profile);
+      when(() => session.isProfileMode).thenReturn(true);
+      when(() => session.activeProfile).thenReturn(null);
+      when(() => session.activeAccount).thenReturn(account);
+      when(() => session.sessionWallets).thenReturn(const []);
+      when(
+        () => repository.getAccountViews(),
+      ).thenAnswer((_) async => [account]);
+    });
+
+    testWidgets('connects with the active signer and stays in the Profile', (
+      tester,
+    ) async {
+      when(() => session.restoreActiveProfile()).thenAnswer((_) async {});
+      final host = await mount(tester);
+      await host.beforeNavigation!(Uri.parse('https://jup.ag'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<BrowserBottomBar>(find.byType(BrowserBottomBar))
+            .wallet
+            ?.id,
+        wallet.id,
+      );
+      verify(() => session.restoreActiveProfile()).called(1);
+      verifyNever(
+        () => session.switchToAccount(
+          any(),
+          preferredWalletId: any(named: 'preferredWalletId'),
+        ),
+      );
+    });
+
+    testWidgets('keeps the open tabs once the group is rebuilt', (
+      tester,
+    ) async {
+      final restored = Completer<void>();
+      when(
+        () => session.restoreActiveProfile(),
+      ).thenAnswer((_) => restored.future);
+      await mount(tester);
+      final tabIds = BrowserSession.instance.tabs.map((tab) => tab.id).toList();
+      when(() => session.activeProfile).thenReturn(profile);
+      when(() => session.sessionWallets).thenReturn(profile.wallets);
+      restored.complete();
+      sessionListener!();
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<BrowserBottomBar>(find.byType(BrowserBottomBar))
+            .wallet
+            ?.id,
+        wallet.id,
+      );
+      expect(BrowserSession.instance.tabs.map((tab) => tab.id), tabIds);
+    });
+  });
+
   testWidgets('a frame may load its own empty or inline document', (
     tester,
   ) async {

@@ -11,6 +11,7 @@ class DappFrameContext {
     required this.isMainFrame,
     required this.isActive,
     this.certificateException = false,
+    this.reportedByApp = false,
     this.documentToken = '',
     this.iconUrl,
   });
@@ -25,6 +26,12 @@ class DappFrameContext {
   /// vouch for such a page: it must connect again, under the certificate
   /// warning, before it may request a signature.
   final bool certificateException;
+
+  /// The request came by link from another app, or from a page in another
+  /// browser, and [origin] is only what that sender said of itself: no
+  /// WebView committed it. Its reviews show the origin without the lock and
+  /// say that nothing verifies it (`ReviewUnverifiedSender`).
+  final bool reportedByApp;
 
   /// The native host's random id for the document that sent the request.
   /// Generations restart with a new WebView; this does not, so it tells two
